@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.egg-info/
+out/
+.pytest_cache/
+trades.csv
+
+tests/strategies/
+tests/tv_validation/**/results/
+tests/tv_validation/**/*.csv
+tests/tv_validation/**/*.json

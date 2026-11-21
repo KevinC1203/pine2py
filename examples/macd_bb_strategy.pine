@@ -1,0 +1,37 @@
+//@version=6
+strategy("MACD + BB filter", overlay=true, default_qty_type=strategy.fixed, default_qty_value=1)
+
+[macdLine, signalLine, hist] = ta.macd(close, 12, 26, 9)
+[basis, upperB, lowerB] = ta.bb(close, 20, 2.0)
+
+// a user function with its own persistent state per call site
+countBars(cond) =>
+    var int n = 0
+    n := cond ? n + 1 : 0
+    n
+
+bullBars = countBars(hist > 0)
+bearBars = countBars(hist < 0)
+
+longCond  = ta.crossover(macdLine, signalLine) and close > basis
+shortCond = ta.crossunder(macdLine, signalLine) and close < basis
+
+float stopLevel = na
+stopLevel := longCond ? lowerB : nz(stopLevel[1])
+
+if longCond
+    strategy.entry("L", strategy.long)
+else if shortCond
+    strategy.close("L", comment="macd down")
+
+if bearBars >= 5
+    strategy.close_all(comment="bear streak")
+
+label = switch
+    bullBars > 10 => "strong"
+    bullBars > 3  => "up"
+    =>               "flat"
+
+plot(basis, "basis", color=color.new(color.blue, 30))
+plot(stopLevel, "stop")
+plotshape(longCond, style=shape.triangleup, location=location.belowbar)

@@ -1,0 +1,21 @@
+//@version=6
+strategy("RSI mean reversion", overlay=false, initial_capital=100000, default_qty_type=strategy.percent_of_equity, default_qty_value=50, commission_type=strategy.commission.percent, commission_value=0.05, pyramiding=1)
+
+length = input.int(14, "RSI Length", minval=1)
+lower  = input.float(30, "Oversold")
+upper  = input.float(70, "Overbought")
+tpPct  = input.float(4.0, "Take profit %") / 100
+slPct  = input.float(2.0, "Stop loss %") / 100
+
+r = ta.rsi(close, length)
+plot(r, "RSI")
+
+if ta.crossover(r, lower) and strategy.position_size == 0
+    strategy.entry("Long", strategy.long, comment="rsi up")
+if ta.crossunder(r, upper) and strategy.position_size == 0
+    strategy.entry("Short", strategy.short)
+
+if strategy.position_size > 0
+    strategy.exit("XL", "Long", limit=strategy.position_avg_price * (1 + tpPct), stop=strategy.position_avg_price * (1 - slPct))
+if strategy.position_size < 0
+    strategy.exit("XS", "Short", limit=strategy.position_avg_price * (1 - tpPct), stop=strategy.position_avg_price * (1 + slPct))
