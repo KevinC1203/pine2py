@@ -1,0 +1,22 @@
+//@version=5
+// Clean-room shim (harness only): the public source of PineCoders/Time/4 is not reachable
+// through TradingView's public script search.  It implements only the functions the
+// validated scripts use; they feed label text only, never orders.
+library("Time")
+
+// Timeframe length in seconds -> a short timeframe string ("30S", "15", "4H", "1D", "1W", "1M").
+export secondsToTfString(int tfInSeconds) =>
+    string result = ""
+    if tfInSeconds < 60
+        result := str.tostring(tfInSeconds) + "S"
+    else if tfInSeconds < 3600
+        result := str.tostring(tfInSeconds / 60)
+    else if tfInSeconds < 86400
+        result := tfInSeconds % 3600 == 0 ? str.tostring(tfInSeconds / 3600) + "H" : str.tostring(tfInSeconds / 60)
+    else if tfInSeconds < 604800
+        result := str.tostring(tfInSeconds / 86400) + "D"
+    else if tfInSeconds < 2419200
+        result := str.tostring(tfInSeconds / 604800) + "W"
+    else
+        result := str.tostring(math.round(tfInSeconds / 2629800)) + "M"
+    result

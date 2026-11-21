@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pine2py"
+version = "0.1.0"
+description = "Clean-room Pine Script v5/v6 to Python transpiler with a reference backtest runtime"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[project.scripts]
+pine2py = "pine2py.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["pine2py*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
