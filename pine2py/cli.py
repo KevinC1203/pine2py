@@ -94,13 +94,13 @@ def cmd_backtest(a):
 def cmd_live_replay(a):
     """Replay a data file through the live interface and print intents."""
     from .runtime import Engine, SymbolInfo, load_csv, LiveSession, LiveConfig, SeriesSpec
-    from .runtime.live import intent_dict
+    from .runtime.live import intent_dict, iso_ms
     Script = load_script_class(a.input)
     bars = load_csv(a.data, a.start, a.end)
     sym = SymbolInfo(ticker=a.symbol, timezone=a.timezone, mintick=a.mintick,
                      timeframe=a.timeframe, pointvalue=a.point_value)
     eng = Engine(Script, sym, inputs=_parse_inputs(a.input_override), profile=a.profile)
-    spec = SeriesSpec(a.series_id, a.symbol, a.timeframe)
+    spec = SeriesSpec(a.series_id, a.timeframe, a.symbol)
     session = LiveSession(engine=eng)
     session.initialize(LiveConfig(
         strategyId=a.strategy_id,
@@ -129,7 +129,7 @@ def cmd_live_replay(a):
         rows.append({
             "seriesId": a.series_id,
             "barIndex": session.engine.ctx.bar_index,
-            "time": b.time,
+            "time": iso_ms(b.time, a.timezone),
             "intents": [intent_dict(i) for i in intents],
         })
     text = "\n".join(json.dumps(r, separators=(",", ":")) for r in rows)

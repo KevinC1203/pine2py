@@ -42,7 +42,7 @@ import time
 import urllib.request
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field, asdict
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Iterator, Optional, Union
 
 from .engine import Bar, Engine, SymbolInfo, fill_time_close
@@ -53,9 +53,9 @@ from . import stateblob
 
 LIVE_INTERFACE_VERSION = 1
 
-# OrderIntent.type / CancelIntent.type
-ORDER = "Order"
-CANCEL = "Cancel"
+# Wire discriminator. kind is "order" or "cancel" (schemas/live-interface.v1.json).
+ORDER = "order"
+CANCEL = "cancel"
 
 
 def dec(x) -> Optional[str]:
@@ -80,6 +80,14 @@ def dec(x) -> Optional[str]:
     return s
 
 
+def _offset_tz(off: Optional[str]) -> str:
+    """Map a wire timeOffset (Z or ±HH:MM) to a name lib._tz accepts."""
+    if not off or off in ("Z", "+00:00", "-00:00"):
+        return "UTC"
+    sign = off[0]
+    return ("UTC+" if sign == "+" else "UTC-") + off[1:]
+
+
 def iso_ms(ms, tzname) -> Optional[str]:
     """Exchange-local ISO-8601 with numeric offset, millisecond precision."""
     if ms is None or (isinstance(ms, float) and ms != ms):
@@ -93,12 +101,40 @@ def parse_dec(s) -> float:
     return float(s)
 
 
+def wire_px(v) -> str:
+    """Required decimal. Absent prices are \"0\" (no limit or stop on this intent)."""
+    d = dec(v)
+    return "0" if not d else d
+
+
+def wire_str(v) -> str:
+    """Required string. Absent ids are empty."""
+    return "" if v is None else str(v)
+
+
+def as_ms(v) -> int:
+    """Epoch milliseconds, or an exchange-local ISO-8601 timestamp."""
+    if isinstance(v, str):
+        text = v.replace("Z", "+00:00")
+        dt = datetime.fromisoformat(text)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return int(dt.timestamp() * 1000)
+    return int(v)
+
+
+def as_float(v) -> float:
+    if v is None or v == "":
+        return 0.0
+    return float(v)
+
+
 # ---------------------------------------------------------------- wire types
 @dataclass
 class SeriesSpec:
-    seriesId: str
-    symbol: str
+    id: str
     interval: str
+    symbol: str = ""
 
 
 @dataclass
@@ -113,44 +149,54 @@ class LiveConfig:
     sessionTemplateId: str
     stopMode: str = "Local"         # default for stops/targets; Local | Broker
     stopModes: dict = field(default_factory=dict)   # orderName -> Local | Broker
-    timezone: str = "UTC"
+    timezone: Optional[str] = None  # IANA zone; optional on the wire
+    timeOffset: Optional[str] = None
+    initialCapital: Optional[float] = None
+    marginLong: Optional[float] = None
+    marginShort: Optional[float] = None
 
     def __post_init__(self):
         if self.mode not in ("BarClose", "Tick"):
             raise ValueError(f"mode must be BarClose or Tick, got {self.mode!r}")
         if self.stopMode not in ("Local", "Broker"):
             raise ValueError(f"stopMode must be Local or Broker, got {self.stopMode!r}")
+        self.pointValue = float(self.pointValue)
+        self.maxBarsBack = int(self.maxBarsBack)
+        for name in ("initialCapital", "marginLong", "marginShort"):
+            v = getattr(self, name)
+            if v is not None and v != "":
+                setattr(self, name, float(v))
         norm = []
         for s in self.series:
             if isinstance(s, SeriesSpec):
                 norm.append(s)
             else:
-                norm.append(SeriesSpec(s["seriesId"], s["symbol"], s["interval"]))
+                norm.append(SeriesSpec(s.get("id") or s["seriesId"], s["interval"], s.get("symbol") or ""))
         self.series = norm
         self.stopModes = dict(self.stopModes or {})
 
 
 @dataclass
 class OrderIntent:
-    type: str
+    kind: str
     intentId: str
     action: str
     qty: str
     orderType: str
-    price: Optional[str]
-    stopPrice: Optional[str]
+    price: str
+    stopPrice: str
     timing: str
     stopMode: str
     orderName: str
-    fromEntry: Optional[str]
-    ocoGroup: Optional[str]
+    fromEntry: str
+    ocoGroup: str
     validity: str
-    replacesIntentId: Optional[str]
+    replacesIntentId: str
 
 
 @dataclass
 class CancelIntent:
-    type: str
+    kind: str
     intentId: str
 
 
@@ -163,10 +209,15 @@ class FillReport:
 
 
 @dataclass
-class BrokerPositionSnapshot:
+class BrokerPosition:
+    symbol: str
     qty: str
     avgPrice: Optional[str] = None
     time: Optional[str] = None
+
+
+# Previous name of the same wire object.
+BrokerPositionSnapshot = BrokerPosition
 
 
 @dataclass
@@ -411,18 +462,22 @@ class LiveSession(LiveStrategy):
         decl = meta.get("declaration", {}).get("args", {})
         mode = "Tick" if decl.get("calc_on_every_tick") else "BarClose"
         sym = engine.symbol
-        spec = SeriesSpec("Data1", sym.ticker, str(sym.timeframe))
+        spec = SeriesSpec("Data1", str(sym.timeframe), sym.ticker)
         s.initialize(LiveConfig(
             strategyId=cfg.get("strategyId", "strategy"),
             symbols=cfg.get("symbols", [sym.ticker]),
             series=cfg.get("series", [spec]),
             mode=cfg.get("mode", mode),
             maxBarsBack=int(cfg.get("maxBarsBack", 5000)),
-            pointValue=float(cfg.get("pointValue", sym.pointvalue)),
+            pointValue=cfg.get("pointValue", sym.pointvalue),
             sessionTemplateId=cfg.get("sessionTemplateId", "24x7"),
             stopMode=cfg.get("stopMode", "Local"),
             stopModes=cfg.get("stopModes") or {},
             timezone=cfg.get("timezone", sym.timezone or "UTC"),
+            timeOffset=cfg.get("timeOffset"),
+            initialCapital=cfg.get("initialCapital"),
+            marginLong=cfg.get("marginLong"),
+            marginShort=cfg.get("marginShort"),
         ))
         return s
 
@@ -433,13 +488,20 @@ class LiveSession(LiveStrategy):
         self.config = config
         if not config.series:
             raise ValueError("initialize: series list is empty")
-        self.primary_id = config.series[0].seriesId
+        self.primary_id = config.series[0].id
         sym = self.engine.symbol
         sym.pointvalue = float(config.pointValue)
         self.engine.ctx.syminfo_pointvalue = sym.pointvalue
-        if config.timezone:
-            sym.timezone = config.timezone
-            self.engine.ctx.syminfo_timezone = config.timezone
+        if not config.timezone:
+            config.timezone = _offset_tz(config.timeOffset) if config.timeOffset else (sym.timezone or "UTC")
+        sym.timezone = config.timezone
+        self.engine.ctx.syminfo_timezone = config.timezone
+        if config.initialCapital is not None:
+            self.engine.broker.cfg.initial_capital = float(config.initialCapital)
+        if config.marginLong is not None:
+            self.engine.broker.cfg.margin_long = float(config.marginLong)
+        if config.marginShort is not None:
+            self.engine.broker.cfg.margin_short = float(config.marginShort)
         if config.sessionTemplateId:
             self.engine.ctx.syminfo_session = config.sessionTemplateId
         self.engine.ctx._max_bars_back = int(config.maxBarsBack)
@@ -499,7 +561,7 @@ class LiveSession(LiveStrategy):
         """Secondary series (Data2, ...) are feeds for request.security, not the chart."""
         if not self.config:
             return
-        by_id = {s.seriesId: s for s in self.config.series}
+        by_id = {s.id: s for s in self.config.series}
         for sid, bars in (history or {}).items():
             if sid == self.primary_id:
                 continue
@@ -514,7 +576,7 @@ class LiveSession(LiveStrategy):
         if self.config is None:
             raise RuntimeError("LiveSession.initialize was not called")
         if seriesId != self.primary_id:
-            spec = next((s for s in self.config.series if s.seriesId == seriesId), None)
+            spec = next((s for s in self.config.series if s.id == seriesId), None)
             if spec is None:
                 return []
             key = (spec.symbol, spec.interval)
@@ -557,7 +619,10 @@ class LiveSession(LiveStrategy):
         if seriesId != self.primary_id:
             return []
         if not isinstance(tick, Tick):
-            tick = Tick(**tick)
+            tick = Tick(as_ms(tick["time"]), as_float(tick["price"]), as_float(tick.get("volume") or 0.0),
+                        barTime=as_ms(tick["barTime"]) if tick.get("barTime") else None)
+        elif isinstance(tick.time, str):
+            tick = Tick(as_ms(tick.time), as_float(tick.price), as_float(tick.volume or 0.0), tick.barTime)
         self._bucket = []
         self._emitting = True
         self._intrabar = True
@@ -601,12 +666,12 @@ class LiveSession(LiveStrategy):
             "time": fill.time,
         })
 
-    def reconcile(self, snap: BrokerPositionSnapshot) -> ReconcileReport:
-        if not isinstance(snap, BrokerPositionSnapshot):
-            snap = BrokerPositionSnapshot(**snap)
+    def reconcile(self, snap: BrokerPosition) -> ReconcileReport:
+        if not isinstance(snap, BrokerPosition):
+            snap = BrokerPosition(**snap)
         theo = parse_dec(self.position()["qty"])
         broker = parse_dec(snap.qty)
-        drift = theo - broker
+        drift = broker - theo
         # "None" is the enum value for no suggested action (not JSON null).
         action = "None" if abs(drift) <= 1e-9 else "Review"
         return ReconcileReport(dec(theo), dec(broker), dec(drift), action)
@@ -627,7 +692,7 @@ class LiveSession(LiveStrategy):
         avg = b.position_avg_price
         return {
             "qty": dec(q),
-            "avgEntry": None if is_na(avg) else dec(avg),
+            "avgEntry": "0" if is_na(avg) else dec(avg),
             "openEntries": names,
             "marketPosition": mp,
         }
@@ -636,8 +701,9 @@ class LiveSession(LiveStrategy):
         enc = stateblob._Enc()
         snap = None if self._bar_snap is None else enc(self._bar_snap)
         return {
-            "liveStateVersion": LIVE_INTERFACE_VERSION,
-            "engine": stateblob.dump_engine(self.engine),
+            "version": LIVE_INTERFACE_VERSION,
+            "engine": "pine2py",
+            "runtime": stateblob.dump_engine(self.engine),
             "session": {
                 "strategyId": self.config.strategyId,
                 "mode": self.mode,
@@ -666,9 +732,11 @@ class LiveSession(LiveStrategy):
         }
 
     def restore_state(self, blob: dict):
-        if blob.get("liveStateVersion") != LIVE_INTERFACE_VERSION:
-            raise ValueError(f"unsupported live state version {blob.get('liveStateVersion')!r}")
-        stateblob.load_engine(self.engine, blob["engine"])
+        if blob.get("engine") != "pine2py":
+            raise ValueError(f"state blob is for engine {blob.get('engine')!r}")
+        if blob.get("version") != LIVE_INTERFACE_VERSION:
+            raise ValueError(f"unsupported live state version {blob.get('version')!r}")
+        stateblob.load_engine(self.engine, blob["runtime"])
         # load_engine replaced script state but the broker object (and its hooks) is the same
         self.engine.broker.listener = self._tap
         s = blob["session"]
@@ -778,6 +846,13 @@ class LiveSession(LiveStrategy):
     def _new_id(self, name, seq) -> str:
         return f"{self.config.strategyId}:{self.engine.ctx.bar_index}:{name}:{seq}"
 
+    def _intent(self, iid, action, qty, order_type, price, stop_price, timing, stop_mode,
+                order_name, from_entry, oco, validity, replaces):
+        return OrderIntent(
+            ORDER, iid, action, dec(qty), order_type, wire_px(price), wire_px(stop_price),
+            timing, stop_mode, wire_str(order_name), wire_str(from_entry), wire_str(oco),
+            validity, wire_str(replaces))
+
     def _build(self, od, prev):
         b = self.engine.broker
         name = "close_all" if od.kind == "close_all" else od.id
@@ -791,8 +866,8 @@ class LiveSession(LiveStrategy):
                     continue
                 seq = self._next_seq(name)
                 iid = self._new_id(name, seq)
-                intents.append(OrderIntent(
-                    ORDER, iid, action, dec(qty), "Market", None, None, self._timing(True),
+                intents.append(self._intent(
+                    iid, action, qty, "Market", None, None, self._timing(True),
                     "Broker", name, od.from_entry, od.oca_name, "OneBar",
                     prev_sides.get("market")))
                 sides.append(("market", iid))
@@ -862,8 +937,8 @@ class LiveSession(LiveStrategy):
             return None
         seq = self._next_seq(name)
         iid = self._new_id(name, seq)
-        intent = OrderIntent(
-            ORDER, iid, action, dec(qty), otype, dec(price), dec(stop), self._timing(False),
+        intent = self._intent(
+            iid, action, qty, otype, price, stop, self._timing(False),
             self._stop_mode(od), name, None, od.oca_name, "GTC", prev_sides.get(side))
         return [intent], [(side, iid)]
 
@@ -890,22 +965,22 @@ class LiveSession(LiveStrategy):
             for side, otype, price, sp in (("limit", "Limit", limit, None), ("stop", "Stop", None, stop)):
                 seq = self._next_seq(name)
                 iid = self._new_id(name, seq)
-                intents.append(OrderIntent(
-                    ORDER, iid, action, dec(qty), otype, dec(price), dec(sp), self._timing(False),
+                intents.append(self._intent(
+                    iid, action, qty, otype, price, sp, self._timing(False),
                     mode, name, od.from_entry, oco, "GTC", prev_sides.get(side)))
                 sides.append((side, iid))
         elif stop is not None:
             seq = self._next_seq(name)
             iid = self._new_id(name, seq)
-            intents.append(OrderIntent(
-                ORDER, iid, action, dec(qty), "Stop", None, dec(stop), self._timing(False),
+            intents.append(self._intent(
+                iid, action, qty, "Stop", None, stop, self._timing(False),
                 mode, name, od.from_entry, oco, "GTC", prev_sides.get("stop")))
             sides.append(("stop", iid))
         else:
             seq = self._next_seq(name)
             iid = self._new_id(name, seq)
-            intents.append(OrderIntent(
-                ORDER, iid, action, dec(qty), "Limit", dec(limit), None, self._timing(False),
+            intents.append(self._intent(
+                iid, action, qty, "Limit", limit, None, self._timing(False),
                 mode, name, od.from_entry, oco, "GTC", prev_sides.get("limit")))
             sides.append(("limit", iid))
         return intents, sides
@@ -992,8 +1067,8 @@ class LiveSession(LiveStrategy):
         # The level traded on the bar's price path (or on a tick).  A close-phase
         # fill (process_orders_on_close) is ThisBarClose; everything else is Intrabar.
         timing = "ThisBarClose" if (not self._intrabar and self.engine.broker._phase == "close") else "Intrabar"
-        intent = OrderIntent(
-            ORDER, iid, action, dec(qty), "Market", None, None, timing, "Local",
+        intent = self._intent(
+            iid, action, qty, "Market", None, None, timing, "Local",
             name, getattr(od, "from_entry", None), None, "OneBar", None)
         self._bucket.append(intent)
         self._theo[iid] = dec(price)
@@ -1036,8 +1111,9 @@ class LiveSession(LiveStrategy):
 
     def _norm_bar(self, bar: Bar) -> Bar:
         if not isinstance(bar, Bar):
-            bar = Bar(int(bar["time"]), float(bar["open"]), float(bar["high"]), float(bar["low"]),
-                      float(bar["close"]), float(bar.get("volume") or 0.0), bar.get("time_close"))
+            bar = Bar(as_ms(bar["time"]), as_float(bar["open"]), as_float(bar["high"]), as_float(bar["low"]),
+                      as_float(bar["close"]), as_float(bar.get("volume") or 0.0),
+                      as_ms(bar["time_close"]) if bar.get("time_close") else None)
         if bar.time_close is None:
             fill_time_close([bar], self.engine.symbol.timeframe)
         return bar
@@ -1162,7 +1238,7 @@ class ExecutionAdapter:
         raise NotImplementedError
 
     def submit(self, intent: Intent) -> None:
-        if isinstance(intent, CancelIntent) or getattr(intent, "type", None) == CANCEL:
+        if isinstance(intent, CancelIntent) or getattr(intent, "kind", None) == CANCEL:
             return
         if getattr(intent, "orderType", None) != "Market":
             return
@@ -1205,7 +1281,7 @@ class PaperAdapter(ExecutionAdapter):
         self.submit_market(q, intent.orderName)
 
     def submit(self, intent: Intent):
-        if isinstance(intent, CancelIntent) or getattr(intent, "type", None) == CANCEL:
+        if isinstance(intent, CancelIntent) or getattr(intent, "kind", None) == CANCEL:
             self.resting.pop(intent.intentId, None)
             self.queued = [q for q in self.queued if q.intentId != intent.intentId]
             print(f"[paper] cancel {intent.intentId}")
@@ -1249,13 +1325,13 @@ class LiveRunner:
             self.adapter.on_bar_open()
         intents = self.session.on_bar(self.session.primary_id, bar)
         for it in intents:
-            if getattr(it, "type", None) == ORDER and it.orderType == "Market":
+            if getattr(it, "kind", None) == ORDER and it.orderType == "Market":
                 if abs(parse_dec(it.qty)) <= self.min_qty:
                     continue
             submit = getattr(self.adapter, "submit", None)
             if submit is not None:
                 submit(it)
-            elif getattr(it, "type", None) == ORDER and it.orderType == "Market":
+            elif getattr(it, "kind", None) == ORDER and it.orderType == "Market":
                 q = parse_dec(it.qty)
                 if it.action in ("Sell", "SellShort"):
                     q = -q

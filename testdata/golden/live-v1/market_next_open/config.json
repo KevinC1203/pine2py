@@ -5,14 +5,14 @@
   ],
   "series": [
     {
-      "seriesId": "Data1",
-      "symbol": "SYMBOL",
-      "interval": "240"
+      "id": "Data1",
+      "interval": "240",
+      "symbol": "SYMBOL"
     }
   ],
   "mode": "BarClose",
   "maxBarsBack": 500,
-  "pointValue": 1.0,
+  "pointValue": "1",
   "sessionTemplateId": "24x7",
   "stopMode": "Local",
   "timezone": "UTC"

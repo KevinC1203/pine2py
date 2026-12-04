@@ -37,14 +37,14 @@ bars and ticks is `docs/ir-live-semantics.md`.
 
 | method | behaviour |
 |---|---|
-| `initialize(config)` | `symbols`, `series` (`Data1`, `Data2`, … each with `seriesId`, `symbol`, `interval`), `mode` `BarClose`\|`Tick`, `maxBarsBack`, `pointValue`, `sessionTemplateId`. Optional host fields: `strategyId`, `stopMode`, `stopModes`, `timezone`. |
+| `initialize(config)` | Required: `strategyId`, `symbols`, `series` (`id` `Data1`/`Data2`…, `interval` minutes or `D`/`W`, optional `symbol`), `mode` `BarClose`\|`Tick`, `maxBarsBack`, `pointValue` (decimal string), `sessionTemplateId`. Optional: `stopMode`, `stopModes` (order name → `Local`\|`Broker`), `timeOffset`, `timezone` (IANA), `initialCapital`, `marginLong`, `marginShort`, plus the other optional host fields in the schema (`tickSize`, `commissionPerFill`, …). |
 | `warmup(history)` | `history` maps series id → bars. Replays them, **discards intents**, builds theoretical position and script state. |
-| `on_bar(seriesId, bar)` | One **confirmed** OHLCV bar (exchange timestamp). Returns intents. Only the primary series (`series[0]`, usually `Data1`) runs the script. Other series are stored for `request.security`. |
-| `on_tick(seriesId, tick)` | **Tick mode only.** `time`, `price`, `volume`, optional `barTime` (forming-bar open). The engine keeps the forming bar. Returns intents. |
-| `on_fill(FillReport)` | `{intentId, price, qty, time}`. Recorded for slippage. Theoretical position is unchanged; the model already filled from its own rules. |
-| `reconcile(snapshot)` | `BrokerPositionSnapshot.qty` (decimal string) vs the theoretical qty. Returns `ReconcileReport` `{theoreticalQty, brokerQty, drift, suggestedAction}`. `suggestedAction` is `None` when drift is zero and `Review` otherwise. No auto-correction. |
-| `save_state()` / `restore_state(blob)` | Versioned JSON (`liveStateVersion` 1). Restore then continue equals an uninterrupted run. The Python blob layout is pine2py's; a C# executor persists its own runtime under the same version rule. |
-| `position()` | `{qty, avgEntry, openEntries, marketPosition}`. `marketPosition` is `Long`, `Short` or `Flat`. `openEntries` is entry ids, oldest first, duplicates removed. `qty` is signed. `avgEntry` is null when flat. |
+| `on_bar(seriesId, bar)` | One **confirmed** bar. Wire `bar` is `{time, open, high, low, close, volume}` with an ISO-8601 `time` and decimal strings. Returns intents. Only the primary series (`series[0]`, `Data1`) runs the script. Other series are stored for `request.security`. |
+| `on_tick(seriesId, tick)` | **Tick mode only.** Wire `tick` is `{time, price, volume?}`. The engine keeps the forming bar. Returns intents. |
+| `on_fill(fill)` | `{intentId, price, qty, time}`. `qty` is a decimal string. Recorded for slippage. Theoretical position is unchanged. |
+| `reconcile(brokerPosition)` | `{symbol, qty}` (decimal `qty`, optional `avgPrice` and `time`). Returns `{theoreticalQty, brokerQty, drift, suggestedAction}`. `drift` is `brokerQty - theoreticalQty`. `suggestedAction` is `None` or `Review`. No auto-correction. |
+| `save_state()` / `restore_state(blob)` | JSON object with required `version` (integer) and `engine` (`"pine2py"` or `"pl2cs"`). Any other properties are engine-specific. Restore then continue equals an uninterrupted run. |
+| `position()` | `{qty, avgEntry, openEntries, marketPosition}`. `qty` and `avgEntry` are decimal strings (`avgEntry` is `"0"` when flat). `marketPosition` is `Flat`, `Long`, or `Short`. `openEntries` is entry ids, oldest first. |
 
 `prime(history)` is a Python helper, not a wire method: it loads a finished
 file the way `Engine.run` does (full-series `request.security`,
@@ -61,22 +61,22 @@ starting at 1 for each `(barIndex, orderName)`.
 
 | field | values |
 |---|---|
-| `type` | `Order` |
+| `kind` | `order` |
 | `intentId` | string as above |
 | `action` | `Buy`, `Sell`, `SellShort`, `BuyToCover` |
-| `qty` | decimal string |
+| `qty` | decimal string (positive; `"1"` is a whole contract) |
 | `orderType` | `Market`, `Limit`, `Stop`, `StopLimit` |
-| `price` | decimal string or null (limit price; null on market and naked stop) |
-| `stopPrice` | decimal string or null |
+| `price` | decimal string. Limit price, or `"0"` when this intent has no limit price |
+| `stopPrice` | decimal string. Stop price, or `"0"` when this intent has no stop price |
 | `timing` | `ThisBarClose`, `NextBarOpen`, `Intrabar` |
 | `stopMode` | `Local` or `Broker` |
 | `orderName` | Pine order id (`close_all` for `strategy.close_all`) |
-| `fromEntry` | entry id for an exit, else null |
-| `ocoGroup` | string or null. An exit with both a limit and a stop shares one group. |
+| `fromEntry` | entry id for an exit, or `""` |
+| `ocoGroup` | shared group for an exit bracket, or `""` |
 | `validity` | `OneBar` (market) or `GTC` (resting) |
-| `replacesIntentId` | previous intent this order modifies, or null |
+| `replacesIntentId` | previous intent this order modifies, or `""` |
 
-`CancelIntent` is `{type: "Cancel", intentId}` — `intentId` is the order being
+`CancelIntent` is `{kind: "cancel", intentId}` — `intentId` is the order being
 cancelled, not a new id.
 
 Actions (netting account; a reversal is two intents, cover then open):
@@ -117,11 +117,12 @@ emits a `Market` so the venue cannot stay open.
 
 ## Prices and timestamps
 
-JSON prices and quantities are decimal strings (no exponent). Timestamps on
-fills and anywhere else the interface prints a time are exchange-local
-ISO-8601 with a numeric offset and millisecond precision
-(`2020-01-01T00:00:00.000+00:00`). Bar `time` inside the Python runtime remains
-epoch milliseconds; the host converts with the session timezone.
+JSON prices and quantities are decimal strings (an exponent is allowed; whole
+numbers are written without one, so `"1"` is a quantity of one). Timestamps
+on the wire — bar `time`, tick `time`, fill `time` — are exchange-local
+ISO-8601 with a numeric offset or `Z`
+(`2020-01-01T00:00:00.000+00:00`). The Python runtime still stores bar open
+times as epoch milliseconds and converts at the JSON boundary.
 
 ## Position, fills, reconcile
 
@@ -129,7 +130,7 @@ epoch milliseconds; the host converts with the session timezone.
 price, a slippage of `brokerPrice - theoreticalPrice`. `position()`, open
 trades and pending orders are untouched.
 
-`reconcile` returns `drift = theoreticalQty - brokerQty`. `suggestedAction`
+`reconcile` returns `drift = brokerQty - theoreticalQty`. `suggestedAction`
 `Review` means a human or a later policy should look; this version does not
 flatten, resize or rewrite state.
 
@@ -140,7 +141,7 @@ pine2py live-replay strategy.pine --data bars.csv --warmup 100 --stop-mode Broke
 ```
 
 Prints one JSON object per stepped bar: `seriesId`, `barIndex`, `time`
-(epoch ms), `intents`. `--stream` does not preload future bars
+(ISO-8601), `intents`. `--stream` does not preload future bars
 (`request.security` sees only bars received). Without `--stream` the file is
 primed so theoretical trades match `pine2py backtest`.
 

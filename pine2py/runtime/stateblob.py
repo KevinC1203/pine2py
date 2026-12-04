@@ -2,7 +2,8 @@
 
 The blob is pine2py-specific (a C# host persists its own runtime).  What the
 shared contract requires is: JSON, a version, and restore-then-continue equal
-to an uninterrupted run.  `liveStateVersion` 1 is this layout.
+to an uninterrupted run.  The wire envelope is `{version, engine: "pine2py"}`;
+this module is the `runtime` object inside that envelope.
 
 Security bookkeeping (`__vals`, `__frame`, `__ltf`, ...) is omitted.  On the
 next `request.security` the higher-timeframe context is rebuilt from the
