@@ -1,100 +1,156 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://pine2py.dev/schemas/live-interface.v1.json",
-  "title": "pine2py live-trading interface v1",
-  "description": "Wire shapes for the shared live-trading interface. Field names and enum values are frozen.",
+  "$id": "https://schemas.live-interface/v1.json",
+  "title": "Shared live-trading interface v1",
+  "description": "Language-neutral contract for an incremental strategy session. Prices and cash amounts are decimal strings. Timestamps are exchange-local ISO-8601 with a numeric offset.",
+  "type": "object",
   "$defs": {
     "decimal": {
       "type": "string",
-      "pattern": "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$"
+      "description": "Base-10 price or amount. The engine writes the round-trip form of its double (G17), which may use an exponent.",
+      "pattern": "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$"
     },
     "timestamp": {
       "type": "string",
-      "description": "Exchange-local ISO-8601 with a numeric offset.",
+      "description": "Exchange-local ISO-8601 with a numeric offset or Z.",
       "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]+)?(?:Z|[+-][0-9]{2}:[0-9]{2})$"
     },
+    "seriesId": {
+      "type": "string",
+      "description": "Data1 is the primary series. Data2 is the secondary series.",
+      "pattern": "^Data[1-9][0-9]*$"
+    },
+    "mode": { "type": "string", "enum": ["BarClose", "Tick"] },
+    "action": { "type": "string", "enum": ["Buy", "Sell", "SellShort", "BuyToCover"] },
+    "orderType": { "type": "string", "enum": ["Market", "Limit", "Stop", "StopLimit"] },
+    "timing": { "type": "string", "enum": ["ThisBarClose", "NextBarOpen", "Intrabar"] },
+    "stopMode": { "type": "string", "enum": ["Local", "Broker"] },
+    "validity": { "type": "string", "enum": ["OneBar", "GTC"] },
+    "marketPosition": { "type": "string", "enum": ["Flat", "Long", "Short"] },
+    "suggestedAction": { "type": "string", "enum": ["None", "Review"] },
     "seriesSpec": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["seriesId", "symbol", "interval"],
+      "required": ["id", "interval"],
       "properties": {
-        "seriesId": {"type": "string", "pattern": "^Data[0-9]+$"},
-        "symbol": {"type": "string"},
-        "interval": {"type": "string"}
+        "id": { "$ref": "#/$defs/seriesId" },
+        "interval": {
+          "type": "string",
+          "description": "Bar size. A positive number of minutes, or D (day) or W (week).",
+          "pattern": "^(?:[1-9][0-9]*|D|W)$"
+        },
+        "symbol": { "type": "string" }
       }
     },
-    "liveConfig": {
+    "config": {
       "type": "object",
       "additionalProperties": false,
       "required": ["strategyId", "symbols", "series", "mode", "maxBarsBack", "pointValue", "sessionTemplateId"],
       "properties": {
-        "strategyId": {"type": "string", "minLength": 1},
-        "symbols": {"type": "array", "items": {"type": "string"}, "minItems": 1},
-        "series": {"type": "array", "items": {"$ref": "#/$defs/seriesSpec"}, "minItems": 1},
-        "mode": {"enum": ["BarClose", "Tick"]},
-        "maxBarsBack": {"type": "integer", "minimum": 1},
-        "pointValue": {"type": "number"},
-        "sessionTemplateId": {"type": "string"},
-        "stopMode": {"enum": ["Local", "Broker"]},
-        "stopModes": {"type": "object", "additionalProperties": {"enum": ["Local", "Broker"]}},
-        "timezone": {"type": "string"}
+        "strategyId": { "type": "string", "minLength": 1 },
+        "symbols": { "type": "array", "items": { "type": "string" } },
+        "series": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/seriesSpec" } },
+        "mode": { "$ref": "#/$defs/mode" },
+        "maxBarsBack": { "type": "integer", "minimum": 0 },
+        "pointValue": { "$ref": "#/$defs/decimal" },
+        "sessionTemplateId": { "type": "string", "minLength": 1 },
+        "stopMode": { "$ref": "#/$defs/stopMode" },
+        "timeOffset": { "type": "string", "pattern": "^(?:Z|[+-][0-9]{2}:[0-9]{2})$" },
+        "tickSize": { "$ref": "#/$defs/decimal" },
+        "commissionPerFill": { "$ref": "#/$defs/decimal" },
+        "priceScale": { "$ref": "#/$defs/decimal" },
+        "minMove": { "$ref": "#/$defs/decimal" },
+        "minBarsBack": { "type": "integer", "minimum": 0 },
+        "specifiedMaxBarsBack": { "type": ["integer", "null"], "minimum": 0 },
+        "maxEntriesPerDirection": { "type": "integer", "minimum": 1 },
+        "recalculateOnData2Close": { "type": "boolean" },
+        "stopModes": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/stopMode" },
+          "description": "Per-order stop/target mode override keyed by orderName. Defaults to stopMode."
+        },
+        "timezone": {
+          "type": "string",
+          "description": "IANA exchange timezone for exchange-local timestamps. When omitted, timeOffset is used."
+        },
+        "initialCapital": { "$ref": "#/$defs/decimal" },
+        "marginLong": { "$ref": "#/$defs/decimal", "description": "Long margin percent. Omitted means the strategy declaration." },
+        "marginShort": { "$ref": "#/$defs/decimal", "description": "Short margin percent. Omitted means the strategy declaration." }
+      }
+    },
+    "bar": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["time", "open", "high", "low", "close", "volume"],
+      "properties": {
+        "time": { "$ref": "#/$defs/timestamp" },
+        "open": { "$ref": "#/$defs/decimal" },
+        "high": { "$ref": "#/$defs/decimal" },
+        "low": { "$ref": "#/$defs/decimal" },
+        "close": { "$ref": "#/$defs/decimal" },
+        "volume": { "$ref": "#/$defs/decimal" }
+      }
+    },
+    "tick": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["time", "price"],
+      "properties": {
+        "time": { "$ref": "#/$defs/timestamp" },
+        "price": { "$ref": "#/$defs/decimal" },
+        "volume": { "$ref": "#/$defs/decimal" }
       }
     },
     "orderIntent": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["type", "intentId", "action", "qty", "orderType", "price", "stopPrice", "timing", "stopMode", "orderName", "fromEntry", "ocoGroup", "validity", "replacesIntentId"],
+      "required": ["kind", "intentId", "action", "qty", "orderType", "price", "stopPrice", "timing", "stopMode", "orderName", "fromEntry", "ocoGroup", "validity", "replacesIntentId"],
       "properties": {
-        "type": {"const": "Order"},
-        "intentId": {"type": "string", "minLength": 1},
-        "action": {"enum": ["Buy", "Sell", "SellShort", "BuyToCover"]},
-        "qty": {"$ref": "#/$defs/decimal"},
-        "orderType": {"enum": ["Market", "Limit", "Stop", "StopLimit"]},
-        "price": {"anyOf": [{"$ref": "#/$defs/decimal"}, {"type": "null"}]},
-        "stopPrice": {"anyOf": [{"$ref": "#/$defs/decimal"}, {"type": "null"}]},
-        "timing": {"enum": ["ThisBarClose", "NextBarOpen", "Intrabar"]},
-        "stopMode": {"enum": ["Local", "Broker"]},
-        "orderName": {"type": "string"},
-        "fromEntry": {"anyOf": [{"type": "string"}, {"type": "null"}]},
-        "ocoGroup": {"anyOf": [{"type": "string"}, {"type": "null"}]},
-        "validity": {"enum": ["OneBar", "GTC"]},
-        "replacesIntentId": {"anyOf": [{"type": "string"}, {"type": "null"}]}
+        "kind": { "const": "order" },
+        "intentId": { "type": "string", "minLength": 1, "description": "Deterministic: strategyId:barIndex:orderName:seq" },
+        "action": { "$ref": "#/$defs/action" },
+        "qty": { "$ref": "#/$defs/decimal", "description": "Positive quantity. Fractional sizes are decimal strings; a whole-number engine emits an integer canonical form such as \"1\"." },
+        "orderType": { "$ref": "#/$defs/orderType" },
+        "price": { "$ref": "#/$defs/decimal" },
+        "stopPrice": { "$ref": "#/$defs/decimal" },
+        "timing": { "$ref": "#/$defs/timing" },
+        "stopMode": { "$ref": "#/$defs/stopMode" },
+        "orderName": { "type": "string" },
+        "fromEntry": { "type": "string" },
+        "ocoGroup": { "type": "string" },
+        "validity": { "$ref": "#/$defs/validity" },
+        "replacesIntentId": { "type": "string" }
       }
     },
     "cancelIntent": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["type", "intentId"],
+      "required": ["kind", "intentId"],
       "properties": {
-        "type": {"const": "Cancel"},
-        "intentId": {"type": "string", "minLength": 1}
+        "kind": { "const": "cancel" },
+        "intentId": { "type": "string", "minLength": 1 }
       }
     },
-    "intent": {
-      "oneOf": [
-        {"$ref": "#/$defs/orderIntent"},
-        {"$ref": "#/$defs/cancelIntent"}
-      ]
-    },
-    "fillReport": {
+    "fill": {
       "type": "object",
       "additionalProperties": false,
       "required": ["intentId", "price", "qty", "time"],
       "properties": {
-        "intentId": {"type": "string"},
-        "price": {"$ref": "#/$defs/decimal"},
-        "qty": {"$ref": "#/$defs/decimal"},
-        "time": {"$ref": "#/$defs/timestamp"}
+        "intentId": { "type": "string", "minLength": 1 },
+        "price": { "$ref": "#/$defs/decimal" },
+        "qty": { "$ref": "#/$defs/decimal" },
+        "time": { "$ref": "#/$defs/timestamp" }
       }
     },
-    "brokerPositionSnapshot": {
+    "brokerPosition": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["qty"],
+      "required": ["symbol", "qty"],
       "properties": {
-        "qty": {"$ref": "#/$defs/decimal"},
-        "avgPrice": {"anyOf": [{"$ref": "#/$defs/decimal"}, {"type": "null"}]},
-        "time": {"anyOf": [{"$ref": "#/$defs/timestamp"}, {"type": "null"}]}
+        "symbol": { "type": "string" },
+        "qty": { "$ref": "#/$defs/decimal", "description": "Signed quantity. Positive is long." },
+        "avgPrice": { "$ref": "#/$defs/decimal" },
+        "time": { "$ref": "#/$defs/timestamp" }
       }
     },
     "reconcileReport": {
@@ -102,10 +158,10 @@
       "additionalProperties": false,
       "required": ["theoreticalQty", "brokerQty", "drift", "suggestedAction"],
       "properties": {
-        "theoreticalQty": {"$ref": "#/$defs/decimal"},
-        "brokerQty": {"$ref": "#/$defs/decimal"},
-        "drift": {"$ref": "#/$defs/decimal"},
-        "suggestedAction": {"enum": ["None", "Review"]}
+        "theoreticalQty": { "$ref": "#/$defs/decimal" },
+        "brokerQty": { "$ref": "#/$defs/decimal" },
+        "drift": { "$ref": "#/$defs/decimal", "description": "brokerQty minus theoreticalQty." },
+        "suggestedAction": { "$ref": "#/$defs/suggestedAction" }
       }
     },
     "position": {
@@ -113,15 +169,36 @@
       "additionalProperties": false,
       "required": ["qty", "avgEntry", "openEntries", "marketPosition"],
       "properties": {
-        "qty": {"$ref": "#/$defs/decimal"},
-        "avgEntry": {"anyOf": [{"$ref": "#/$defs/decimal"}, {"type": "null"}]},
-        "openEntries": {"type": "array", "items": {"type": "string"}},
-        "marketPosition": {"enum": ["Long", "Short", "Flat"]}
+        "qty": { "$ref": "#/$defs/decimal", "description": "Signed theoretical quantity." },
+        "avgEntry": { "$ref": "#/$defs/decimal" },
+        "openEntries": { "type": "array", "items": { "type": "string" } },
+        "marketPosition": { "$ref": "#/$defs/marketPosition" }
+      }
+    },
+    "event": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type"],
+      "properties": {
+        "type": { "type": "string", "enum": ["warmup", "bar", "tick", "fill"] },
+        "seriesId": { "type": "string" },
+        "bar": { "$ref": "#/$defs/bar" },
+        "tick": { "$ref": "#/$defs/tick" },
+        "fill": { "$ref": "#/$defs/fill" },
+        "historical": {
+          "type": "object",
+          "additionalProperties": { "type": "array", "items": { "$ref": "#/$defs/bar" } }
+        }
+      }
+    },
+    "state": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["version", "engine"],
+      "properties": {
+        "version": { "type": "integer" },
+        "engine": { "type": "string", "enum": ["pl2cs", "pine2py"] }
       }
     }
-  },
-  "oneOf": [
-    {"$ref": "#/$defs/orderIntent"},
-    {"$ref": "#/$defs/cancelIntent"}
-  ]
+  }
 }

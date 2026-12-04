@@ -11,7 +11,7 @@ from helpers import bars_from_closes, bars_ohlc, wave
 from pine2py import load_script, to_ir
 from pine2py.runtime import (Bar, Engine, SymbolInfo, LiveSession, LiveConfig, SeriesSpec,
                              PaperAdapter, LiveRunner)
-from pine2py.runtime.live import Tick, FillReport, BrokerPositionSnapshot, iso_ms, CANCEL
+from pine2py.runtime.live import Tick, FillReport, BrokerPosition, iso_ms, CANCEL, as_ms, as_float
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GOLDEN = os.path.join(ROOT, "testdata", "golden", "live-v1")
@@ -34,7 +34,7 @@ def _bars(src_bars):
 
 def _cfg(mode="BarClose", stop="Local", sid="strategy", **kw):
     base = dict(strategyId=sid, symbols=["SYMBOL"],
-                series=[SeriesSpec("Data1", "SYMBOL", "240")],
+                series=[SeriesSpec("Data1", "240", "SYMBOL")],
                 mode=mode, maxBarsBack=5000, pointValue=1.0, sessionTemplateId="24x7",
                 stopMode=stop, timezone="UTC")
     base.update(kw)
@@ -108,7 +108,7 @@ def test_local_stop_emits_market_on_trigger_broker_emits_resting():
     resting = [i for row in bi for i in row if getattr(i, "orderType", None) in ("Limit", "Stop")]
     assert {i.orderType for i in resting} == {"Limit", "Stop"}
     assert len({i.ocoGroup for i in resting}) == 1
-    assert any(i.type == CANCEL for row in bi for i in row)
+    assert any(i.kind == CANCEL for row in bi for i in row)
 
 
 def test_examples_and_embedded_strategies_match_batch():
@@ -204,7 +204,7 @@ def test_save_restore_matches_uninterrupted_run():
     for b in prep[:50]:
         s.on_bar("Data1", b)
     blob = json.loads(json.dumps(s.save_state()))   # real JSON, not only a dict
-    assert blob["liveStateVersion"] == 1
+    assert blob["version"] == 1 and blob["engine"] == "pine2py"
     s2 = LiveSession(load_script(src), SymbolInfo(mintick=0.01, timeframe="240"))
     s2.initialize(_cfg(sid="rsi"))
     s2.restore_state(blob)
@@ -225,10 +225,10 @@ def test_on_fill_and_reconcile_do_not_touch_theoretical_position():
     s.on_fill(FillReport(iid, "90", "1", "2020-01-02T00:00:00.000+00:00"))
     assert s.engine.broker.position_size == pos
     assert s._slippage[-1]["brokerPrice"] == "90"
-    rep = s.reconcile(BrokerPositionSnapshot(qty="0"))
-    assert rep.suggestedAction == "Review" and rep.drift == "1"
+    rep = s.reconcile(BrokerPosition(symbol="SYMBOL", qty="0"))
+    assert rep.suggestedAction == "Review" and rep.drift == "-1"
     assert s.engine.broker.position_size == pos
-    flat = s.reconcile(BrokerPositionSnapshot(qty="1"))
+    flat = s.reconcile(BrokerPosition(symbol="SYMBOL", qty="1"))
     assert flat.suggestedAction == "None" and flat.drift == "0"
 
 
@@ -340,7 +340,8 @@ def test_golden_vectors_match_replay():
         src_ir = to_ir(_pine_for(case)).to_dict()
         assert src_ir["irVersion"] == 1 and src_ir == ir
         s, intents = _session(_pine_for(case),
-                              [Bar(b["time"], b["open"], b["high"], b["low"], b["close"], b["volume"]) for b in bars],
+                              [Bar(as_ms(b["time"]), as_float(b["open"]), as_float(b["high"]), as_float(b["low"]),
+                                   as_float(b["close"]), as_float(b["volume"])) for b in bars],
                               stop=cfg.get("stopMode", "Local"), sid=cfg["strategyId"])
         for row, its in zip(expected, intents):
             assert [_intent(x) for x in its] == row["intents"]
@@ -363,10 +364,16 @@ def test_schemas_validate_golden_intents_and_ir():
         expected = json.load(open(os.path.join(d, "expected_intents.json"), encoding="utf-8"))
         jsonschema.validate(ir, ir_schema)
         _walk_nodes(ir, node_names)
-        jsonschema.validate(cfg, _with_root(live_schema, "#/$defs/liveConfig"))
+        bars = json.load(open(os.path.join(d, "bars.json"), encoding="utf-8"))
+        jsonschema.validate(cfg, _with_root(live_schema, "#/$defs/config"))
+        for bar in bars:
+            jsonschema.validate(bar, _with_root(live_schema, "#/$defs/bar"))
         for row in expected:
             for item in row["intents"]:
-                jsonschema.validate(item, _with_root(live_schema, "#/$defs/intent"))
+                ref = "#/$defs/cancelIntent" if item.get("kind") == "cancel" else "#/$defs/orderIntent"
+                jsonschema.validate(item, _with_root(live_schema, ref))
+        jsonschema.validate({"version": 1, "engine": "pine2py", "runtime": {}},
+                            _with_root(live_schema, "#/$defs/state"))
     # position / reconcile / fill shapes
     jsonschema.validate({"qty": "1", "avgEntry": "100", "openEntries": ["L"], "marketPosition": "Long"},
                         _with_root(live_schema, "#/$defs/position"))
