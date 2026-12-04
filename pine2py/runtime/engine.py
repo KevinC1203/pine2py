@@ -110,6 +110,7 @@ class Context:
         self._day = None
         self._day_span = None
         self.all_bars = None
+        self.seen_bars = []          # bars actually stepped (live); batch security uses all_bars
         self.extra_data = {}
         self._htf = {}
         self.parent = None
@@ -200,6 +201,35 @@ class Context:
         self._vw[0] += self.hlc3 * bar.volume
         self._vw[1] += bar.volume
         self.ta_vwap = self._vw[0] / self._vw[1] if self._vw[1] else NA
+
+    def capture_boundary(self):
+        """Scalar bar state from just before `push_bar`, so a forming bar can be repriced."""
+        keys = ("prev_close", "bar_index", "open", "high", "low", "close", "volume", "time",
+                "time_close", "hl2", "hlc3", "ohlc4", "hlcc4", "barstate_isfirst", "barstate_islast",
+                "barstate_islastconfirmedhistory", "barstate_isnew", "barstate_isconfirmed",
+                "barstate_ishistory", "barstate_isrealtime", "ta_obv", "ta_accdist", "_day_span",
+                "_day", "session_isfirstbar", "session_isfirstbar_regular", "ta_vwap")
+        d = {k: getattr(self, k) for k in keys}
+        d["_vw"] = list(self._vw)
+        d["_alen"] = len(self.A["close"])
+        d["_shlen"] = {k: len(v) for k, v in getattr(self, "SH", {}).items()}
+        return d
+
+    def restore_boundary(self, d):
+        for k, v in d.items():
+            if k in ("_vw", "_alen", "_shlen"):
+                continue
+            setattr(self, k, v)
+        self._vw = list(d["_vw"])
+        n = d["_alen"]
+        for arr in self.A.values():
+            if len(arr) > n:
+                del arr[n:]
+        sh = getattr(self, "SH", None)
+        if sh is not None:
+            for k, ln in d.get("_shlen", {}).items():
+                if k in sh and len(sh[k]) > ln:
+                    del sh[k][ln:]
 
     def sh(self, name, offset):
         """History of a built-in strategy variable (strategy.position_size[1]); recorded every
@@ -504,7 +534,20 @@ class _HTF:
     def __init__(self, ctx: "Context", symbol, own, tf, ha=False):
         self.ctx = ctx
         self.tf = tf
-        src = ctx.all_bars if own else ctx.extra_data.get(symbol)
+        # Batch backtests set all_bars to the whole series before the first bar, which is
+        # what historical request.security lookahead / "last bar of the HTF period" needs.
+        # A live step() never sees the future: aggregate only bars received so far and decide
+        # "last chart bar of the period" from the chart timeframe, not from a bar that has
+        # not arrived.  (The final bar of a finite backtest is still forced last — see locate.)
+        self.incremental = bool(own and ctx.all_bars is None)
+        self._seen_n = 0
+        if own and self.incremental:
+            src = list(getattr(ctx, "seen_bars", None) or [])
+            self._seen_n = len(src)
+        elif own:
+            src = ctx.all_bars
+        else:
+            src = ctx.extra_data.get(symbol)
         if src is None and not own and getattr(ctx, "data_loader", None) is not None:
             src = ctx.extra_data[symbol] = _call_loader(ctx.data_loader, symbol, None)
         if src is None:
@@ -514,24 +557,14 @@ class _HTF:
         if own and src and getattr(ctx, "data_loader", None) is not None:
             src = self._with_history(ctx, src, tf)
         for b in src:
-            key = self.period_key(b.time)
-            if self.keys and self.keys[-1] == key:
-                hb = self.bars[-1]
-                hb.high = max(hb.high, b.high)
-                hb.low = min(hb.low, b.low)
-                hb.close = b.close
-                hb.volume += b.volume
-                hb.time_close = b.time_close
-            else:
-                self.keys.append(key)
-                self.bars.append(Bar(self.period_start(b.time, key), b.open, b.high, b.low, b.close,
-                                     b.volume, b.time_close))
+            self._accumulate(b)
         if ha:
             _to_heikin_ashi(self.bars)
         self.index_of = {k: i for i, k in enumerate(self.keys)}
         self.own = own
         # chart bar -> is it the last chart bar of its HTF period?
-        if own:
+        # Incremental live has no future bar; locate() answers from the timeframe instead.
+        if own and not self.incremental:
             ck = [self.period_key(b.time) for b in ctx.all_bars]
             self.chart_keys = ck
             self.chart_last = [i == len(ck) - 1 or ck[i + 1] != ck[i] for i in range(len(ck))]
@@ -541,6 +574,10 @@ class _HTF:
                             ctx.broker, ctx.overrides, record_plots=False)
         self.hctx.parent = ctx
         self.pushed = -1
+        # Chart bars aggregated into this snapshot.  Bars appended after a warmup
+        # prefix are folded in by locate(); they use the timeframe boundary test
+        # rather than the backtest "last bar of the file" flag.
+        self._chart_n = len(ctx.all_bars) if (own and not self.incremental and ctx.all_bars is not None) else 0
 
     def _with_history(self, ctx, src, tf):
         """The requested timeframe has its own history on TradingView, which can start long
@@ -575,7 +612,62 @@ class _HTF:
     def period_start(self, t, key):
         return t if self.tf.upper()[-1] in "DWM" else key * (lib.tf_seconds(self.tf) * 1000)
 
+    def _accumulate(self, b):
+        key = self.period_key(b.time)
+        if self.keys and self.keys[-1] == key:
+            hb = self.bars[-1]
+            hb.high = max(hb.high, b.high)
+            hb.low = min(hb.low, b.low)
+            hb.close = b.close
+            hb.volume += b.volume
+            hb.time_close = b.time_close
+            return False
+        self.keys.append(key)
+        self.bars.append(Bar(self.period_start(b.time, key), b.open, b.high, b.low, b.close,
+                             b.volume, b.time_close))
+        return True
+
+    def _sync_incremental(self):
+        src = getattr(self.ctx, "seen_bars", None) or []
+        while self._seen_n < len(src):
+            b = src[self._seen_n]
+            self._seen_n += 1
+            if self._accumulate(b):
+                self.index_of[self.keys[-1]] = len(self.bars) - 1
+
+    def _closes_period(self, t):
+        """Would the next chart bar (one chart-timeframe later) fall in a new HTF period?
+        Gapless sessions match the backtest's 'next bar has a different period key' test.
+        Unlike a finished backtest, the newest bar is NOT treated as last merely because
+        no later bar has arrived."""
+        nxt = t + lib.tf_seconds(self.ctx.timeframe_period) * 1000
+        return self.period_key(nxt) != self.period_key(t)
+
+    def _append_extended_chart_bars(self):
+        ab = self.ctx.all_bars
+        if not ab:
+            return
+        while self._chart_n < len(ab):
+            b = ab[self._chart_n]
+            self._chart_n += 1
+            if self._accumulate(b):
+                self.index_of[self.keys[-1]] = len(self.bars) - 1
+
     def locate(self, chart_index, t):
+        if self.incremental:
+            self._sync_incremental()
+            key = self.period_key(t)
+            k = self.index_of.get(key)
+            if k is None:
+                return None, False
+            return k, self._closes_period(t)
+        if self.own and chart_index >= len(getattr(self, "chart_last", ())):
+            self._append_extended_chart_bars()
+            key = self.period_key(t)
+            k = self.index_of.get(key)
+            if k is None:
+                return None, False
+            return k, self._closes_period(t)
         key = self.period_key(t)
         k = self.index_of.get(key)
         if k is None:
@@ -655,8 +747,22 @@ class Engine:
         self._varip = set(meta.get("varip", []))
         self.ctx.SH = {n: [] for n in self._sh_names}
 
+    def _note_seen(self, bar: Bar):
+        sb = self.ctx.seen_bars
+        if sb and sb[-1].time == bar.time:
+            sb[-1] = bar
+        else:
+            sb.append(bar)
+
     def step(self, bar: Bar, is_last=False):
         ctx = self.ctx
+        self._note_seen(bar)
+        # A prepared series (backtest / prime / warmup) already contains this bar.
+        # Bars that arrive after that prefix extend it so request.security can see them.
+        ab = ctx.all_bars
+        if ab is not None and ctx.bar_index + 1 >= len(ab):
+            if not ab or ab[-1].time != bar.time:
+                ab.append(bar)
         ctx.push_bar(bar, is_last)
         bd = {"time": bar.time, "open": bar.open, "high": bar.high, "low": bar.low,
               "close": bar.close, "index": ctx.bar_index}
@@ -710,7 +816,21 @@ class Engine:
         self.broker._cof = True
         self.broker.on_bar_close(bd, path_done=True)
 
-    def run(self, bars: Iterable[Bar]):
+    def restore_script_snapshot(self, snap):
+        """Roll non-varip script state back to `snap` (see `_snapshot`). varip attributes stay."""
+        import copy
+        ctx, sc = self.ctx, self.script
+        memo = {id(ctx): ctx, id(self.broker): self.broker, id(ctx.strategy): ctx.strategy}
+        sc.__dict__.update(copy.deepcopy(snap, memo))
+
+    def prepare(self, bars: Iterable[Bar]):
+        """Load a finished series the way a backtest does, without stepping it.
+
+        `request.security` on historical bars and `barstate.islastconfirmedhistory` both need
+        the whole series before bar 0.  Live replay of a file calls this so bar-by-bar
+        `step` matches `run`.  A realtime session leaves `all_bars` unset and security
+        aggregates only bars that have actually arrived.
+        """
         bars = list(bars)
         fill_time_close(bars, self.symbol.timeframe)
         self.ctx.all_bars = bars
@@ -727,6 +847,11 @@ class Engine:
         # loaded history as visible (only drawing/table placement depends on it)
         self.ctx.chart_left_visible_bar_time = bars[0].time if bars else NA
         self.ctx.chart_right_visible_bar_time = bars[-1].time if bars else NA
+        return bars
+
+    def run(self, bars: Iterable[Bar]):
+        bars = self.prepare(bars)
+        n = len(bars)
         for i, b in enumerate(bars):
             self.step(b, i == n - 1)
         return self

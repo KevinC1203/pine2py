@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pine2py.dev/schemas/ir.v1.json",
+  "title": "pine2py IR v1",
+  "description": "Frozen JSON IR (irVersion 1) consumed by an independent executor. Node tags are the Expr/Stmt/Slot/Function names from pine2py.ir.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "irVersion", "format_version", "version", "declaration", "inputs", "types", "slots", "functions", "body", "builtin_hist", "warnings"],
+  "properties": {
+    "format": {"const": "pine2py-ir"},
+    "irVersion": {"const": 1},
+    "format_version": {"const": 1},
+    "version": {"anyOf": [{"type": "integer"}, {"type": "null"}]},
+    "declaration": {
+      "type": "object",
+      "required": ["kind", "args"],
+      "properties": {
+        "kind": {"enum": ["strategy", "indicator", "library"]},
+        "args": {"type": "object"}
+      }
+    },
+    "inputs": {"type": "array"},
+    "types": {"type": "array"},
+    "slots": {"type": "array", "items": {"$ref": "#/$defs/node"}},
+    "functions": {"type": "array", "items": {"$ref": "#/$defs/node"}},
+    "body": {"type": "array", "items": {"$ref": "#/$defs/node"}},
+    "builtin_hist": {"type": "array", "items": {"type": "string"}},
+    "warnings": {"type": "array", "items": {"type": "string"}}
+  },
+  "$defs": {
+    "node": {
+      "type": "object",
+      "required": ["node"],
+      "properties": {
+        "node": {
+          "enum": [
+            "Slot", "Function",
+            "Const", "Na", "Load", "LoadHist", "Builtin", "BuiltinHist", "ExprHist",
+            "Call", "GetField", "New", "BinOp", "Unary", "Cond", "Tuple",
+            "Declare", "Assign", "TupleAssign", "SetField", "ExprStmt",
+            "If", "ForRange", "ForIn", "While", "Break", "Continue", "Return"
+          ]
+        }
+      }
+    }
+  }
+}

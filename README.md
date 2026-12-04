@@ -29,4 +29,21 @@ print(eng.summary()); trades = eng.trades()
 
 Docs: `docs/ARCHITECTURE.md` (pipeline, IR, runtime ABI, Rust plan),
 `docs/SUPPORTED.md` (language/builtin coverage), `docs/BROKER.md` (fill model,
-profiles, validation status), `docs/CLEANROOM.md`.
+profiles, validation status), `docs/CLEANROOM.md`, `docs/live-interface.md`
+(shared live-trading interface v1), `docs/ir-live-semantics.md` (per-bar and
+per-tick rules for an IR executor).
+
+## Live interface
+
+`LiveSession` is the v1 live contract: `initialize`, `warmup`, `on_bar`,
+`on_tick`, `on_fill`, `reconcile`, `save_state` / `restore_state`, and
+`position`. Orders are `OrderIntent` and `CancelIntent` values (market, limit,
+stop, stop-limit; bar-close or tick; local or broker stops). The engine's
+theoretical position is the source of truth; venue fills only reconcile.
+
+```bash
+pine2py live-replay strategy.pine --data bars.csv --warmup 200
+```
+
+Schemas: `schemas/live-interface.v1.json`, `schemas/ir.v1.json` (`irVersion` 1).
+Golden vectors under `testdata/golden/live-v1/` are IR + bars → intents.

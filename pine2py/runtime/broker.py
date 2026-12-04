@@ -668,6 +668,7 @@ class Broker:
                 continue
             # comment_profit / comment_loss / comment_trailing override `comment` for the
             # matching exit kind (Reference Manual, strategy.exit)
+            self._fill_kind = kind
             special = {"limit": od.comment_profit, "stop": od.comment_loss, "trail": od.comment_trailing}[kind]
             comment = special if special else od.comment
             qty = t.qty
