@@ -4,6 +4,7 @@
   pine2py ir in.pine [-o out.json]
   pine2py ast in.pine
   pine2py backtest in.pine --data bars.csv [--trades trades.csv] [--summary s.json]
+  pine2py live-replay in.pine --data bars.csv [--warmup N]
 """
 from __future__ import annotations
 
@@ -90,6 +91,56 @@ def cmd_backtest(a):
         print("warning:", w, file=sys.stderr)
 
 
+def cmd_live_replay(a):
+    """Replay a data file through the live interface and print intents."""
+    from .runtime import Engine, SymbolInfo, load_csv, LiveSession, LiveConfig, SeriesSpec
+    from .runtime.live import intent_dict, iso_ms
+    Script = load_script_class(a.input)
+    bars = load_csv(a.data, a.start, a.end)
+    sym = SymbolInfo(ticker=a.symbol, timezone=a.timezone, mintick=a.mintick,
+                     timeframe=a.timeframe, pointvalue=a.point_value)
+    eng = Engine(Script, sym, inputs=_parse_inputs(a.input_override), profile=a.profile)
+    spec = SeriesSpec(a.series_id, a.timeframe, a.symbol)
+    session = LiveSession(engine=eng)
+    session.initialize(LiveConfig(
+        strategyId=a.strategy_id,
+        symbols=[a.symbol],
+        series=[spec],
+        mode=a.mode,
+        maxBarsBack=a.max_bars_back,
+        pointValue=a.point_value,
+        sessionTemplateId=a.session_template,
+        stopMode=a.stop_mode,
+        timezone=a.timezone,
+    ))
+    if not a.stream:
+        session.prime({a.series_id: bars})
+        seq = session.engine.ctx.all_bars
+    else:
+        seq = bars
+    if a.warmup:
+        # Intents from the warmup prefix are discarded.  In file-replay mode the
+        # whole file was primed first, so only the first N bars are stepped here.
+        session.warmup({a.series_id: list(seq[:a.warmup])})
+        seq = seq[a.warmup:]
+    rows = []
+    for b in seq:
+        intents = session.on_bar(a.series_id, b)
+        rows.append({
+            "seriesId": a.series_id,
+            "barIndex": session.engine.ctx.bar_index,
+            "time": iso_ms(b.time, a.timezone),
+            "intents": [intent_dict(i) for i in intents],
+        })
+    text = "\n".join(json.dumps(r, separators=(",", ":")) for r in rows)
+    if a.output:
+        with open(a.output, "w", encoding="utf-8") as f:
+            f.write(text + ("\n" if text else ""))
+        print(f"wrote {a.output} ({len(rows)} bars)", file=sys.stderr)
+    else:
+        sys.stdout.write(text + ("\n" if text else ""))
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="pine2py", description="Pine Script -> Python transpiler")
     p.add_argument("--version", action="version", version=f"pine2py {__version__}")
@@ -128,6 +179,30 @@ def main(argv=None):
     b.add_argument("-i", "--input-override", action="append",
                    help="override an input: NAME=VALUE (var name, title or index)")
     b.set_defaults(fn=cmd_backtest)
+
+    lv = sp.add_parser("live-replay", help="replay bars through the live interface and print intents")
+    lv.add_argument("input", help=".pine source or a generated .py")
+    lv.add_argument("--data", required=True, help="OHLCV CSV")
+    lv.add_argument("-o", "--output", help="write JSON lines here (default stdout)")
+    lv.add_argument("--warmup", type=int, default=0, help="bars replayed with intents discarded")
+    lv.add_argument("--mode", choices=["BarClose", "Tick"], default="BarClose")
+    lv.add_argument("--stop-mode", choices=["Local", "Broker"], default="Local", dest="stop_mode")
+    lv.add_argument("--strategy-id", default="strategy", dest="strategy_id")
+    lv.add_argument("--series-id", default="Data1", dest="series_id")
+    lv.add_argument("--stream", action="store_true",
+                    help="do not show the engine future bars (realtime request.security)")
+    lv.add_argument("--start")
+    lv.add_argument("--end")
+    lv.add_argument("--symbol", default="BTCUSDC")
+    lv.add_argument("--timezone", default="UTC")
+    lv.add_argument("--mintick", type=float, default=0.01)
+    lv.add_argument("--timeframe", default="240")
+    lv.add_argument("--point-value", type=float, default=1.0, dest="point_value")
+    lv.add_argument("--max-bars-back", type=int, default=5000, dest="max_bars_back")
+    lv.add_argument("--session-template", default="24x7", dest="session_template")
+    lv.add_argument("--profile", choices=["tv", "reference"], default="tv")
+    lv.add_argument("-i", "--input-override", action="append")
+    lv.set_defaults(fn=cmd_live_replay)
 
     a = p.parse_args(argv)
     try:

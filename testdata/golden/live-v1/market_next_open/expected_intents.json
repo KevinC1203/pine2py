@@ -1,0 +1,72 @@
+[
+  {
+    "seriesId": "Data1",
+    "barIndex": 0,
+    "time": 1577836800000,
+    "intents": []
+  },
+  {
+    "seriesId": "Data1",
+    "barIndex": 1,
+    "time": 1577851200000,
+    "intents": [
+      {
+        "kind": "order",
+        "intentId": "golden:1:L:1",
+        "action": "Buy",
+        "qty": "1",
+        "orderType": "Market",
+        "price": "0",
+        "stopPrice": "0",
+        "timing": "NextBarOpen",
+        "stopMode": "Broker",
+        "orderName": "L",
+        "fromEntry": "",
+        "ocoGroup": "",
+        "validity": "OneBar",
+        "replacesIntentId": ""
+      }
+    ]
+  },
+  {
+    "seriesId": "Data1",
+    "barIndex": 2,
+    "time": 1577865600000,
+    "intents": []
+  },
+  {
+    "seriesId": "Data1",
+    "barIndex": 3,
+    "time": 1577880000000,
+    "intents": [
+      {
+        "kind": "order",
+        "intentId": "golden:3:L:1",
+        "action": "Sell",
+        "qty": "1",
+        "orderType": "Market",
+        "price": "0",
+        "stopPrice": "0",
+        "timing": "NextBarOpen",
+        "stopMode": "Broker",
+        "orderName": "L",
+        "fromEntry": "",
+        "ocoGroup": "",
+        "validity": "OneBar",
+        "replacesIntentId": ""
+      }
+    ]
+  },
+  {
+    "seriesId": "Data1",
+    "barIndex": 4,
+    "time": 1577894400000,
+    "intents": []
+  },
+  {
+    "seriesId": "Data1",
+    "barIndex": 5,
+    "time": 1577908800000,
+    "intents": []
+  }
+]
