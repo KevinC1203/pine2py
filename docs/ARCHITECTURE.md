@@ -31,9 +31,11 @@
   ANTLR Pine grammar is LGPL).
 The grammar is documented in `parser.py`, so moving to ANTLR later remains possible.
 
-## IR (format `pine2py-ir`, version 1)
+## IR (format `pine2py-ir`, `irVersion` 1)
 
-`Module { version, declaration{kind,args}, inputs[], slots[], functions[], body[] }`
+`Module { irVersion, version, declaration{kind,args}, inputs[], slots[], functions[], body[], builtin_hist[], warnings[] }`
+
+`irVersion` is the frozen schema (`schemas/ir.v1.json`). `version` is the Pine `//@version`. `format_version` is kept equal to `irVersion`.
 
 **Slots** – every variable after name resolution: `{id, name, owner, mode, type, storage}`
 
@@ -77,9 +79,11 @@ blocks that does not run on every bar.
 
 The bar loop is **not** in generated code. `Engine.step(bar)` does
 `ctx.push_bar → broker.on_bar_open (fills at open, stop/limit path, margin) → script.on_bar →
-broker.on_bar_close (process_orders_on_close fills, equity)`. Backtest feeds historical bars; live
-(`runtime/live.py`) feeds confirmed realtime bars and mirrors the emulator's position to an
-`ExecutionAdapter`. Mode-specific behaviour lives only in Engine/Context/adapter.
+broker.on_bar_close (process_orders_on_close fills, equity)`. Backtest feeds historical bars.
+Live trading uses `LiveSession` (`runtime/live.py`): the same `step` builds the theoretical
+position, and the session emits `OrderIntent` / `CancelIntent` values for the host. See
+`docs/live-interface.md` and `docs/ir-live-semantics.md`. The IR carries `irVersion` 1
+(`schemas/ir.v1.json`).
 
 ## Rust migration plan (PyO3)
 

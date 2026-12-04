@@ -1,0 +1,19 @@
+{
+  "strategyId": "golden",
+  "symbols": [
+    "SYMBOL"
+  ],
+  "series": [
+    {
+      "seriesId": "Data1",
+      "symbol": "SYMBOL",
+      "interval": "240"
+    }
+  ],
+  "mode": "BarClose",
+  "maxBarsBack": 500,
+  "pointValue": 1.0,
+  "sessionTemplateId": "24x7",
+  "stopMode": "Broker",
+  "timezone": "UTC"
+}

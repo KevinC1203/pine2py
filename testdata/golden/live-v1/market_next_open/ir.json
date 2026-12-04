@@ -1,0 +1,104 @@
+{
+  "format": "pine2py-ir",
+  "irVersion": 1,
+  "format_version": 1,
+  "version": 6,
+  "declaration": {
+    "kind": "strategy",
+    "args": {
+      "title": "g",
+      "initial_capital": 10000,
+      "default_qty_type": "fixed",
+      "default_qty_value": 1,
+      "margin_long": 0,
+      "margin_short": 0
+    }
+  },
+  "inputs": [],
+  "types": [],
+  "slots": [],
+  "functions": [],
+  "body": [
+    {
+      "node": "If",
+      "cond": {
+        "node": "BinOp",
+        "op": "==",
+        "left": {
+          "node": "Builtin",
+          "name": "bar_index"
+        },
+        "right": {
+          "node": "Const",
+          "value": 1,
+          "type": "int"
+        }
+      },
+      "body": [
+        {
+          "node": "ExprStmt",
+          "expr": {
+            "node": "Call",
+            "kind": "strategy",
+            "name": "strategy.entry",
+            "args": [
+              {
+                "node": "Const",
+                "value": "L",
+                "type": "string"
+              },
+              {
+                "node": "Const",
+                "value": "long",
+                "type": "string"
+              }
+            ],
+            "kwargs": {},
+            "callsite": null,
+            "meta": {}
+          }
+        }
+      ],
+      "orelse": []
+    },
+    {
+      "node": "If",
+      "cond": {
+        "node": "BinOp",
+        "op": "==",
+        "left": {
+          "node": "Builtin",
+          "name": "bar_index"
+        },
+        "right": {
+          "node": "Const",
+          "value": 3,
+          "type": "int"
+        }
+      },
+      "body": [
+        {
+          "node": "ExprStmt",
+          "expr": {
+            "node": "Call",
+            "kind": "strategy",
+            "name": "strategy.close",
+            "args": [
+              {
+                "node": "Const",
+                "value": "L",
+                "type": "string"
+              }
+            ],
+            "kwargs": {},
+            "callsite": null,
+            "meta": {}
+          }
+        }
+      ],
+      "orelse": []
+    }
+  ],
+  "builtin_hist": [],
+  "warnings": []
+}
