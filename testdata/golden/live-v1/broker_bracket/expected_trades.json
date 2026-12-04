@@ -1,0 +1,10 @@
+[
+  {
+    "entryBar": 1,
+    "entryPrice": 100,
+    "exitBar": 2,
+    "exitPrice": 109.0,
+    "qty": 1.0,
+    "exitSignal": "X"
+  }
+]

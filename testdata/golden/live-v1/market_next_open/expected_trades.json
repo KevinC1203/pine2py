@@ -1,0 +1,11 @@
+[
+  {
+    "entryBar": 2,
+    "entryPrice": 106,
+    "exitBar": 4,
+    "exitPrice": 101,
+    "qty": 1.0,
+    "exitSignal": "Close entry(s) order L",
+    "netPnl": -5.0
+  }
+]

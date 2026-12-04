@@ -15,8 +15,9 @@ Design rules
   * Value-producing structures (`x = if ...`, `switch`, `for` as expression)
     are already lowered to statements writing a temp slot.
   * Compound assignments are expanded (`a += b` -> `a := a + b`).
-  * The whole module is JSON-serialisable (`to_json`) so a Rust engine can
-    load it without Python.
+  * The whole module is JSON-serialisable (`to_json`, `irVersion` 1) so another
+    engine — the Python reference runtime, or a C# host — can load it without
+    sharing this process.  The frozen shape is `schemas/ir.v1.json`.
 """
 from __future__ import annotations
 
@@ -256,6 +257,9 @@ class Module:
             return o
         return {
             "format": "pine2py-ir",
+            # irVersion is the frozen contract (schemas/ir.v1.json). format_version is the
+            # historical name of the same number; both stay 1 for this schema.
+            "irVersion": 1,
             "format_version": 1,
             "version": self.version,
             "declaration": conv(self.declaration),
@@ -264,6 +268,8 @@ class Module:
             "slots": conv(self.slots),
             "functions": conv(self.functions),
             "body": conv(self.body),
+            "builtin_hist": conv(list(self.builtin_hist)),
+            "warnings": conv(list(self.warnings)),
         }
 
     def to_json(self, indent=1) -> str:
