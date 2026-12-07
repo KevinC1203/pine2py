@@ -1,7 +1,6 @@
 //@version=5
-// Clean-room shim (harness only): the public source of PineCoders/Time/4 is not reachable
-// through TradingView's public script search.  It implements only the functions the
-// validated scripts use; they feed label text only, never orders.
+// Clean-room stand-in for the public PineCoders Time helper secondsToTfString.
+// Label text only; it never places orders.
 library("Time")
 
 // Timeframe length in seconds -> a short timeframe string ("30S", "15", "4H", "1D", "1W", "1M").

@@ -1,5 +1,4 @@
-"""Regression tests for behaviours established from TradingView Strategy Tester exports
-(black-box ground truth, see tests/tv_validation/REPORT.md)."""
+"""Regression tests for broker and runtime behaviours. Cases are synthetic Pine."""
 import math
 
 import pytest
@@ -86,7 +85,7 @@ def test_trade_start_gates_orders_before_range():
 
 def test_str_tostring_number_patterns():
     from pine2py.runtime.lib import str_tostring, str_format
-    # TV export signals: comment = "S " + str.tostring(63.79, "0") + "%" -> "S 64%"
+    # str.tostring(63.79, "0") -> "64"
     assert str_tostring(63.78694555, "0") == "64"
     assert str_tostring(11.64, "#.#") == "11.6" and str_tostring(11.0, "#.#") == "11"
     assert str_tostring(1234567.891, "#,###.00") == "1,234,567.89"
@@ -218,7 +217,7 @@ def test_matrix_basic_methods():
 
 def test_margin_call_fill_carries_slippage():
     # short 100% of equity at 99.98 (slipped): the shortfall at the next open (100) is
-    # liquidated 2 ticks above it, as in the IWsVZZLF export
+    # liquidated 2 ticks above it
     rows = [(100, 100, 100, 100), (100, 100, 100, 100), (100, 100.5, 100, 100.2), (100.2, 100.2, 100.2, 100.2)]
     src = strat("if bar_index == 0\n    strategy.entry('S', strategy.short)\n",
                 "initial_capital=1000, default_qty_type=strategy.percent_of_equity, default_qty_value=100, slippage=2")
@@ -349,8 +348,8 @@ def test_calc_on_order_fills_reexecutes_after_fills():
     t = e.trades()
     # bar 1 (open nearer the low: O-L-H-C): Buy at the open, exits are placed by the fill
     # execution, the 105 take-profit fills on the way up; the new Buy placed by that intrabar
-    # execution waits for the next bar's open (black-box ATF5bdhc: re-entry after an intrabar
-    # trailing exit fills at the next open, not at a later tick of the same bar)
+    # execution waits for the next bar's open (a re-entry after an intrabar trailing
+    # exit fills at the next open, not at a later tick of the same bar)
     assert (t[0].entry_bar, t[0].entry_price, t[0].exit_bar, t[0].exit_price) == (1, 100, 1, 105.0)
     assert (t[1].entry_bar, t[1].entry_price) == (2, 111)
     # varip counts every execution, plain variables are rolled back
@@ -365,8 +364,7 @@ def test_without_calc_on_order_fills_one_trade_per_bar():
 
 def test_account_currency_conversion_uses_supplied_rate():
     # TV manual (Strategies / Currency): monetary values are multiplied by the previous
-    # daily chart->account rate (black-box pWT8wmAC: USDT chart, USD report, each trade's
-    # P&L = chart P&L x previous UTC day's USDT/USD close); cash commissions are account money
+    # daily chart->account rate. Cash commissions are account-currency amounts.
     src = strat("if bar_index == 1\n    strategy.entry('L', strategy.long)\nif bar_index == 3\n    strategy.close('L')\n",
                 decl="initial_capital=1000000, default_qty_type=strategy.fixed, default_qty_value=1, "
                      "commission_type=strategy.commission.cash_per_order, commission_value=2")
@@ -392,7 +390,7 @@ def test_color_new_with_na_transparency_is_na():
 
 
 def test_market_order_cancelled_during_open_fills_is_skipped():
-    # an OCA-cancel inside the open-fill loop must not crash (EHnZGhY5)
+    # an OCA-cancel inside the open-fill loop must not crash
     src = strat("if bar_index == 1\n    strategy.entry('A', strategy.long, oca_name='g', oca_type=strategy.oca.cancel)\n"
                 "    strategy.entry('B', strategy.long, oca_name='g', oca_type=strategy.oca.cancel)\n",
                 decl="initial_capital=10000, default_qty_type=strategy.fixed, default_qty_value=1, pyramiding=2")
@@ -402,7 +400,7 @@ def test_market_order_cancelled_during_open_fills_is_skipped():
 
 def test_sizing_slippage_only_with_margin_requirement():
     # black-box: with margin 100 (v6 default) a market entry is sized at close + slippage;
-    # with margin 0 (v5 default, or margin_long=0) at the tick-rounded close (JqHBw7D3, 5fFW7vOH)
+    # with margin 0 (v5 default, or margin_long=0) at the tick-rounded close
     body = "if bar_index == 1\n    strategy.entry('L', strategy.long)\n"
     dec = "initial_capital=10000, default_qty_type=strategy.percent_of_equity, default_qty_value=10, slippage=5"
     e6 = run(strat(body, dec), ROWS, mincontract=0.0001)
@@ -412,7 +410,7 @@ def test_sizing_slippage_only_with_margin_requirement():
 
 
 def test_cash_sizing_ignores_commission():
-    # black-box (4DkeA0yv): default_qty_type=cash 1000 with 0.1% commission at 13.471 -> 74.233
+    # cash 1000 with 0.1% commission at 13.471 -> 74.233 (commission is not deducted)
     rows = [(13.5, 13.6, 13.4, 13.471), (13.471, 13.48, 13.46, 13.47), (13.47, 13.48, 13.46, 13.47)]
     src = strat("if bar_index == 0\n    strategy.entry('L', strategy.long)\n",
                 decl="initial_capital=100000, default_qty_type=strategy.cash, default_qty_value=1000, "
@@ -462,7 +460,7 @@ plot(label.all.size(), "n")
 
 
 def test_trailing_stop_reached_before_fixed_stop_on_same_leg():
-    # 6hnGTVTM: on the high->low leg the trail stop (best - offset) is touched before the
+    # on the high->low leg the trail stop (best - offset) is touched before the
     # fixed stop further down, so the trail fills
     rows = [(100, 101, 99, 100), (100, 101, 99, 100), (100, 110, 90, 95), (95, 96, 94, 95)]
     e = run(strat("if bar_index == 1\n    strategy.entry('L', strategy.long)\n"
@@ -471,7 +469,7 @@ def test_trailing_stop_reached_before_fixed_stop_on_same_leg():
 
 
 def test_cash_sizing_has_no_slippage_even_with_margin():
-    # black-box (JBkhGG04, v6 margin 100, slippage 2): 100 cash long at close 8.32 -> 12.0192
+    # cash sizing ignores slippage even when margin is required
     body = "if bar_index == 1\n    strategy.entry('L', strategy.long)\n"
     dec = "initial_capital=10000, default_qty_type=strategy.cash, default_qty_value=1000, slippage=5"
     e = run(strat(body, dec), ROWS, mincontract=0.0001)
@@ -499,8 +497,7 @@ def test_fifo_close_by_id_closes_oldest_trade_first():
 
 
 def test_fifo_later_close_call_replaces_pending_close():
-    # black-box (FIFO grids 3VLM19TH/ABkXz6BY/9pHwOZsM): several strategy.close() calls on
-    # one bar -> one close order, the last one called (here 'C' for its 3 units)
+    # several strategy.close() calls on one bar -> one close order, the last one called
     body = ("if bar_index == 0\n    strategy.entry('A', strategy.long, 1)\n"
             "    strategy.entry('B', strategy.long, 2)\n    strategy.entry('C', strategy.long, 3)\n"
             "if bar_index == 2\n    strategy.close('A')\n    strategy.close('B')\n    strategy.close('C')\n")
@@ -510,7 +507,7 @@ def test_fifo_later_close_call_replaces_pending_close():
 
 
 def test_harness_infers_coarser_chart_timeframe():
-    # Y41VPgEV exported as '1H' but every fill is on a Monday 00:00 UTC -> weekly chart
+    # labeled 1H, but every fill is on a Monday 00:00 UTC -> weekly chart
     import sys, os
     sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
     import tv_validate as V
@@ -523,8 +520,8 @@ def test_harness_infers_coarser_chart_timeframe():
 
 
 def test_marketable_limit_entry_sized_at_close():
-    # black-box (JqHBw7D3, 100% of equity, 0.1% commission): a limit buy at close + 3 ticks
-    # is already marketable -> sized at the close (1000 / (34.12 * 1.001) = 29.279)
+    # 100% of equity, 0.1% commission: a limit buy at close + 3 ticks is already
+    # marketable -> sized at the close (1000 / (34.12 * 1.001) = 29.279)
     rows = [(34.0, 34.5, 33.9, 34.12), (34.12, 34.4, 33.5, 33.73), (33.7, 33.8, 33.6, 33.7)]
     body = "if bar_index == 0\n    strategy.entry('L', strategy.long, limit=close + 3 * syminfo.mintick)\n"
     dec = ("initial_capital=1000, default_qty_type=strategy.percent_of_equity, default_qty_value=100, "
@@ -534,8 +531,8 @@ def test_marketable_limit_entry_sized_at_close():
 
 
 def test_exit_for_entry_not_open_or_pending_is_dropped():
-    # black-box (4b2zWsyX): strategy.exit(from_entry='L') issued while only 'S' is open does
-    # not wait for a later 'L' entry (its limit, computed during the short, would fill at once)
+    # strategy.exit(from_entry='L') issued while only 'S' is open does not wait for a
+    # later 'L' entry (its limit, computed during the short, would fill at once)
     body = ("if bar_index == 0\n    strategy.entry('S', strategy.short)\n"
             "if bar_index == 1\n    strategy.exit('LX', from_entry='L', limit=50.0)\n"
             "if bar_index == 2\n    strategy.entry('L', strategy.long)\n")
@@ -551,8 +548,8 @@ def test_exit_for_entry_not_open_or_pending_is_dropped():
 
 def test_not_equal_with_na_is_false():
     # User Manual (Type system, `na` value): ==, != and every comparison operator return
-    # false when an operand is na.  ATF5bdhc: `strategy.closedtrades != strategy.closedtrades[1]`
-    # must be false on the first bar (it reset `var` state to na and blocked every re-entry).
+    # false when an operand is na. `strategy.closedtrades != strategy.closedtrades[1]`
+    # is false on the first bar.
     src = "//@version=5\nindicator('t')\nplot(close != close[1] ? 1 : 0, 'a')\nplot(close != close ? 1 : 0, 'b')\n" \
           "plot(close != open ? 1 : 0, 'c')\n"
     e = run(src, ROWS)
@@ -561,8 +558,7 @@ def test_not_equal_with_na_is_false():
 
 
 def test_cof_order_after_open_fill_fills_at_open():
-    # black-box (ATF5bdhc, calc_on_order_fills: exit at the 00:48 open 0.07408, re-entry at
-    # 0.07408): a market order placed by the execution that follows a fill at the bar's open
+    # a market order placed by the execution that follows a fill at the bar's open
     # fills at that same open price, not on the next tick
     src = ("//@version=5\nstrategy('t', calc_on_order_fills=true)\n"
            "if bar_index == 0\n    strategy.entry('L', strategy.long, 1)\n"
@@ -573,8 +569,8 @@ def test_cof_order_after_open_fill_fills_at_open():
 
 
 def test_cof_order_sized_at_execution_tick_price():
-    # black-box (ATF5bdhc, cash 10): an entry placed in the execution after an open fill is
-    # sized at that open (10 / 0.07408 = 134.989), not at the bar's close
+    # an entry placed in the execution after an open fill is sized at that open
+    # (10 / 0.07408 = 134.989), not at the bar's close
     src = ("//@version=5\nstrategy('t', calc_on_order_fills=true, default_qty_type=strategy.cash, "
            "default_qty_value=10, initial_capital=20, pyramiding=2)\n"
            "if bar_index == 0\n    strategy.entry('L', strategy.long, 1)\n"
@@ -585,10 +581,8 @@ def test_cof_order_sized_at_execution_tick_price():
 
 
 def test_cof_second_open_round_fills_on_next_tick_sized_there():
-    # black-box (ATF5bdhc 2026-06-08 01:27, cash 10, O 0.0789 H 0.07993 L 0.07877): short
-    # entry at the open, the condition close placed after that fill also at the open, the long
-    # placed after the close fills on the next tick (the low, 0.07877) and is sized there
-    # (126.951 = 10 / 0.07877)
+    # short entry at the open, the close placed after that fill also at the open, and
+    # the long placed after the close fills on the next tick (the low) and is sized there
     src = ("//@version=5\nstrategy('t', calc_on_order_fills=true, default_qty_type=strategy.cash, "
            "default_qty_value=10, initial_capital=1000)\n"
            "if bar_index == 0\n    strategy.entry('S', strategy.short)\n"
@@ -605,7 +599,7 @@ def test_cof_second_open_round_fills_on_next_tick_sized_there():
 
 
 def test_nbsp_is_whitespace():
-    # batch 4 7iXGREAx: a line holding only U+00A0 (TV compiles it); also between tokens
+    # a line holding only U+00A0 still compiles; the same character between tokens is whitespace
     src = strat("x = 1\n\u00a0\ny =\u00a0x + 1\n")
     e = run(src, ROWS)
     assert e.trades() == []
@@ -619,10 +613,8 @@ def test_chart_visible_bar_time_spans_history():
 
 
 def test_reissued_trailing_exit_fills_on_low_to_close_leg():
-    # black-box (batch 4 aVzNdTMg, 2022-01-03 20:00, O 3738.84 H 3742.75 L 3681.62 C 3699.44):
-    # a short's trailing take-profit (re-issued every bar) activates at 3711.44 on the way
-    # down; the stop low + 37 ticks = 3681.99 fills on the low->close leg of the same bar,
-    # because the whole bar path happens before the close execution that re-issues the exit
+    # a short's trailing take-profit, re-issued every bar, fills on the low->close leg
+    # of the same bar, because that leg runs before the close execution that re-issues the exit
     src = strat("if bar_index == 0\n    strategy.entry('S', strategy.short)\n"
                 "strategy.exit('X', 'S', trail_price=3711.44, trail_offset=37.1144)\n",
                 decl="default_qty_type=strategy.fixed, default_qty_value=1")
@@ -633,8 +625,7 @@ def test_reissued_trailing_exit_fills_on_low_to_close_leg():
 
 
 def test_trailing_zero_offset_fills_at_activation_level():
-    # black-box (batch 4 rXKcOXbw 2023-01-02 13:00): short at 16714.96, trail_points=250,
-    # trail_offset=0.05 (0 ticks) -> exit at the activation level 16712.46, not the low
+    # trail_offset that truncates to 0 ticks fills at the activation level, not the bar's low
     src = strat("if bar_index == 0\n    strategy.entry('S', strategy.short)\n"
                 "strategy.exit('T', 'S', trail_points=250, trail_offset=0.05)\n",
                 decl="default_qty_type=strategy.fixed, default_qty_value=1")
@@ -644,8 +635,8 @@ def test_trailing_zero_offset_fills_at_activation_level():
 
 
 def test_islastconfirmedhistory_is_bar_before_forming_bar_on_24x7():
-    # black-box (batch 4 OmrCq7H3): close_all on barstate.islastconfirmedhistory fills at the
-    # close of the bar before the data's last (forming) bar of a 24x7 crypto feed
+    # close_all on barstate.islastconfirmedhistory fills at the close of the bar before
+    # the last loaded bar on a 24x7 feed
     src = strat("if bar_index == 0\n    strategy.entry('L', strategy.long)\n"
                 "if barstate.islastconfirmedhistory\n    strategy.close_all()\n",
                 decl="default_qty_type=strategy.fixed, default_qty_value=1, process_orders_on_close=true")
@@ -655,9 +646,8 @@ def test_islastconfirmedhistory_is_bar_before_forming_bar_on_24x7():
 
 
 def test_trailing_exit_moved_activation_restarts_from_issuing_close():
-    # black-box (batch 4 wZaUyI1j 2016-08-26..28): short from 11.34, exit re-issued each bar
-    # with trail_price = low + 10 and a 2-tick offset. After the 11.18 close TV's stop is 11.20,
-    # so the 11.19 high doesn't hit it and the stop trails to the 10.97 low -> fills 10.99
+    # a short exit re-issued each bar with a moved trail_price restarts from the issuing
+    # close, so an earlier activation level is not kept
     src = strat("if bar_index == 0\n    strategy.entry('S', strategy.short)\n"
                 "if strategy.position_size < 0\n"
                 "    strategy.exit('T', 'S', trail_offset=2, trail_price=low + 10)\n",

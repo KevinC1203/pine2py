@@ -17,7 +17,7 @@ inst = V.instrument(TX.load_batches() + S if V.ALIGNED else S)
 s = dict(next(x for x in S if x["id"] == sid))
 src = open(s["src_path"], encoding="utf-8").read() + "\n" + \
     "\n".join(f'plot({e}, "dbg{i}")' for i, e in enumerate(exprs)) + "\n"
-tmp = "/workspace/pine2py/out/dbg.pine"
+tmp = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "out", "dbg.pine")
 os.makedirs(os.path.dirname(tmp), exist_ok=True)
 open(tmp, "w").write(src)
 s["src_path"] = tmp

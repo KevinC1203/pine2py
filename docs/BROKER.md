@@ -33,98 +33,55 @@ Implements the order-fill model described in the TradingView User Manual ("Strat
 | profile | qty rounding | margin-call size | use |
 |---|---|---|---|
 | `tv` (default) | floor to `qty_step` (1e-6) | truncate to `qty_step`, ×4 (manual) | best reading of the manual |
-| `reference` | floor(q/step + 0.19) | ceil(4·cover) to 1 unit | **empirical fit** to `data/st_trades_full.csv` (black-box reference); not a TradingView rule |
+| `reference` | floor(q/step + 0.19) | ceil(4·cover) to 1 unit | empirical fit kept for comparison; not a TradingView rule |
 
-## Validation status — SuperTrend STRATEGY, BINANCE:BTCUSDC 4h, 16,381 bars
-* `--profile reference`: **48/48 trades identical** (entry/exit time, prices, qty, P&L) to the black-box
-  reference; net profit 138,743,624.15.
-* `--profile tv`: same 39 position entries/exits, no margin-call splits (qty floored), net 138,772,042.18.
+`tools/compare_trades.py` diffs a pine2py trades CSV against another trades CSV or a TradingView
+List of Trades export. Private exports are not part of this repository.
 
-Open questions only a TradingView export can settle: qty precision/rounding for BTCUSDC,
-whether TV issues the tiny margin calls at all with 100 % margin and 100 % equity sizing, and
-TV's exact signal labels. Run `tools/compare_trades.py ours.csv tv_export.csv` once the List of
-Trades is exported (TV format is recognised).
+## Behaviours covered by `tests/test_tv_parity.py`
 
-## TradingView export findings (tests/tv_validation, black-box ground truth)
-Established from the 200 Strategy Tester exports in `/workspace/tv_export` (see
-`tests/tv_validation/REPORT.md`, regression tests in `tests/test_tv_parity.py`); these supersede the
-`reference` profile fit above — the default `tv` profile implements them.
-* **Qty step is per instrument** (`SymbolInfo.mincontract`, e.g. BINANCE:BTCUSDT 1e-5, BYBIT:BTCUSDT.P 1e-3,
-  COINBASE:ETHUSD 1e-4); default *and* explicit quantities are floored to it, zero qty orders are skipped.
-* **Percent-of-equity sizing**: unit price = close ± slippage for market orders, equity marked at close.
-* **Limit/stop prices snap to mintick away from the market** (sell limit / buy stop up, buy limit / sell stop down).
-* **Slippage** applies to market, stop and trailing fills, never to limit fills.
+These are engine rules. They are not a record of any particular script's results.
+
+* **Qty step is per instrument** (`SymbolInfo.mincontract`). Default and explicit quantities are
+  floored to it. A zero quantity is skipped.
+* **Percent-of-equity sizing**: unit price = close ± slippage for market orders when margin is
+  required; equity is marked at the close. With margin 0 the unit price is the tick-rounded close.
+* **Cash sizing** buys `floor(cash / price)` and ignores commission. It does not add slippage,
+  including when margin is required.
+* **Limit/stop prices snap to mintick away from the market** (sell limit / buy stop up, buy limit /
+  sell stop down). The script still sees full feed precision; fills are quoted on the tick grid.
+* **Slippage** applies to market, stop, trailing, and margin-call fills, never to limit fills.
 * **Exit comments**: `comment_profit` / `comment_loss` / `comment_trailing` chosen by the fill kind.
-* **A fully closed entry cancels its pending `strategy.exit` orders** (a re-opened entry with the same id
-  does not inherit a stale stop).
-* **Margin call**: manual formula (cover = TRUNCATE(loss / price) to the qty step, ×4); when the cover
-  truncates to 0, TV liquidates **one whole unit** (capped at the position) — fits all margin calls of
-  the 100%-margin strategies in the exports (BTC 0.001, XAUUSD 0.01, stocks/futures 1).
-* `time_close` = open time + timeframe (calendar month for `M`); `trade_start` gating ignores orders
-  placed before the report's first bar.
-* Not modelled: account-currency conversion (USDT→USD at the previous daily rate), unexported strategy
-  inputs and leverage/margin settings, `calc_on_order_fills`.
-* **Feed precision vs fill grid** (TgXEkOq4, BITSTAMP:BTCUSD tick 1): scripts see the feed's full
-  precision (a stop of `high + 50` on 79675.27 becomes a buy stop at 79726), fills are quoted on the
-  tick grid (`round_fills`, nearest tick) and market-order sizing uses the close on that grid.
-* **Explicit exit/close qty** is floored to the qty step (partial exits leave the remainder open).
-* **Fractional `trail_offset`** is truncated to whole ticks.
-* **Unfunded entries are skipped**: with margin > 0, an entry whose margin (qty × placing close ×
-  margin %) exceeds equity minus margin in use is not opened (2CFPtrWZ, fixed 1 BTC).
-* **Limit/stop entries are sized at their own order price** (percent-of-equity; 4bBrEQ7T).
+* **A fully closed entry cancels its pending `strategy.exit` orders.**
+* **An exit for an entry that is neither open nor pending is dropped** at the end of the bar that
+  issued it.
+* **Exit quantity reservation**: exits on the same entry reserve quantity in creation order. A later
+  full-size exit gets nothing left to fill.
+* **Explicit exit quantity** is floored to the qty step.
+* **Fractional `trail_offset`** is truncated to whole ticks. A zero-tick offset fills at the
+  activation level. Re-issuing an exit with a moved `trail_price` restarts the trail. On one price
+  leg, the level reached first (trail or fixed stop/limit) fills.
+* **Unfunded entries are skipped** when margin of the order exceeds equity minus margin in use.
+* **Limit/stop entries** that are not yet marketable are sized at their own order price. A
+  marketable limit is sized at the close, like a market order.
+* **Margin call**: manual formula. A cover that truncates to 0 still liquidates one whole unit,
+  and never less than one quantity step. The decision uses the raw path price; the fill carries
+  slippage.
+* `time_close` = open time + timeframe (calendar month for `M`).
 * `time(tf, "America/New_York")`: a string that is not a session does not restrict bars.
-
-### Further export findings (run 9)
-
-* **Margin-call fills carry slippage.** The liquidation decision uses the raw path price
-  (open / first extreme / second extreme); the fill is `slippage` ticks against the
-  position (IWsVZZLF: every margin call at open/high/low ± 2 ticks).  `margin_call_slippage`.
-* **Exit quantity reservation.** Exits on the same entry reserve its quantity in creation
-  order; a later full-size exit gets nothing and never fills (1tMfiPij: `TP L` never fills
-  after the full-size `SL/TSL L`).  `exit_qty_reservation`.
-* **Zero-cover liquidation** is one whole unit but never less than one quantity step.
-* **History of strategy.* variables** (`strategy.position_size[1]`, `strategy.opentrades[1]`)
-  exists on every bar, independent of lazy `and`/`or` or branches; recorded by the engine
-  before each script execution (4W7XgwiP 0 -> 79.5 % time match, Y9ppyIk2 6 % -> 100 %,
-  jPrnA45h 65 % -> 95.5 %).
-* `ta.crossover/crossunder` with an na previous value is **false** (an alternative
-  "not (prev a > prev b)" reading breaks psPN4gHb/yTiTmBLU/IWsVZZLF; rejected).
-* `request.security(..., ignore_invalid_symbol=true)` on an unresolvable symbol -> na.
-* `request.footprint()` -> na (no public footprint data); accessors on na -> na.
-
-### Batch-3 findings (run 11-12; 100 Binance/Coinbase strategies)
-
-* **calc_on_order_fills = true** (TV manual, Strategies / calc_on_order_fills): after every
-  fill tick the script executes again with non-`varip` state rolled back to the bar's
-  committed state; `close`/`high`/... keep the bar's final values; orders placed by such an
-  execution fill on the remaining ticks of the same bar (market orders on the next OHLC tick,
-  stop/limit orders from the fill price on).  `Broker.on_bar_cof`, `Engine._step_cof`;
-  `META["varip"]` lists the attributes that are not rolled back.  CQU0ksVC 0.7 % -> 85.6 %.
-* **Account currency** (TV manual, Strategies / Currency): when the report currency differs
-  from the chart currency every monetary value is multiplied by the *previous daily* rate
-  (`Engine(fx_rate=fn(time_ms))`): P&L, open profit/equity; account money is divided by it
-  for sizing; cash commissions are account money.  USDT->USD: previous UTC day's Coinbase
-  USDT-USD close matches TV to 5 decimals (pWT8wmAC 3.7 % -> 89 %); fiat legs use Yahoo
-  daily FX (approximate; 6TTej4aZ JPY near 97 %).
-* **Cash sizing ignores commission**: `default_qty_type=cash` buys `floor(cash / price)`
-  (4DkeA0yv 74.233 = 1000 / 13.471); percent-of-equity keeps `money / (price * (1 + c))`.
-* **Sizing slippage needs a margin requirement**: with `margin_* = 0` (v5 default) market
-  entries are sized at the tick-rounded close without slippage (JqHBw7D3, 5fFW7vOH,
-  4b2zWsyX); with margin > 0 at close ± slippage (71yKm18B, psPN4gHb, IWsVZZLF).
-* Margin checks at the fill tick follow automatically (4DkeA0yv: liquidation at the entry
-  fill price once the cash sizing uses the full 1000).
-* Harness: symbol mintick = most common per-strategy precision; chart timeframe inferred
-  from fill times when the export's Timeframe contradicts them (aZu9nEeK "4H" -> 1m);
-  `COINBASE:<B>USDC` = Coinbase `<B>-USD` (books merged; b6zu2RjR 99.7 %), Binance COIN-M
-  (`<B>USD.P` -> dapi `<B>USD_PERP`), Coinbase INTX perps via Advanced Trade public candles.
-
-### Batch-3 findings, part 2 (run 15)
-
-* **Trailing stop vs fixed stop/limit on one leg**: the level the price path reaches first
-  fills (6hnGTVTM: a short's trail stop 231.17 on the low->high leg before its fixed stop
-  247.61).  Previously the fixed levels were always checked first.
-* **Cash sizing never carries slippage**, also with a margin requirement (JBkhGG04 v6,
-  margin 100, slippage 2: 100 cash at close 8.07 -> 12.3915).
-* `label.all` / `line.all` / `box.all` / ... arrays (oldest removed past max_*_count);
-  UDT field defaults reading the bar are evaluated at `T.new()`; `alias.method(x, ...)`
-  calls an exported library method as a function.
+* **History of `strategy.*` variables** exists on every bar, independent of lazy `and` / `or`.
+* `ta.crossover` / `crossunder` with an `na` previous value is false. `!=` with `na` is false.
+* `request.security(..., ignore_invalid_symbol=true)` on an unresolvable symbol returns `na`.
+  `request.footprint()` returns `na`.
+* **calc_on_order_fills** (User Manual): after every fill the script runs again with non-`varip`
+  state rolled back. Orders from that execution fill on the remaining OHLC ticks. A market order
+  placed by the execution that follows a fill at the open fills at that same open, once; the next
+  order from that chain fills on the next tick and is sized there.
+* **Account currency** (User Manual): when it differs from the chart, monetary values use the rate
+  supplied by the host (`fx_rate`). Cash commissions are account-currency amounts.
+* `label.all` / `line.all` / `box.all` drop the oldest object past `max_*_count`. UDT field
+  defaults that read the bar are evaluated at `T.new()`. `alias.method(x, ...)` calls an exported
+  method as a function.
+* On a 24×7 session, `barstate.islastconfirmedhistory` is the bar before the last loaded bar.
+* Chart timeframe can be inferred from fill timestamps when the export's timeframe label disagrees
+  with those timestamps (including a coarser daily or weekly grid).

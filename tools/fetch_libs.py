@@ -10,7 +10,10 @@ libraries have no public source and stay unresolved.
 usage: python tools/fetch_libs.py user/name/version ..."""
 import json, os, re, sys, urllib.parse, urllib.request
 
-LIBDIR = "/workspace/data/cache/libs"
+LIBDIR = os.environ.get(
+    "PINE2PY_LIB_CACHE",
+    os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".cache", "libs"),
+)
 # libraries the public search cannot find by name (id taken from the library's public page)
 KNOWN_IDS = {("TradingView", "ta"): "PUB;77c0f0012daa4ff09d68b6f3bed95a7f"}
 H = {"User-Agent": "Mozilla/5.0", "Accept-Encoding": "identity"}

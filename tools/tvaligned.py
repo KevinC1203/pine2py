@@ -1,26 +1,41 @@
-"""Loader for Kevin's *aligned* TradingView dataset (v2): 126 Binance/Coinbase strategies whose
-trades, inputs and Strategy properties come from the same published report snapshot
-(alignment_criteria.txt).  Each strategy dict has the load_batches() keys plus
+"""Loader for a local snapshot-aligned TradingView export (not shipped with this repo).
+
+The directory (PINE2PY_TV_ALIGNED, or PINE2PY_TV_BATCH4 via use_batch4) holds
+strategies.json, alignment_report.csv, and source/*.pine. A `combined/` subdirectory
+is used when present. Each strategy dict has the load_batches() keys plus
   aligned=True, inputs=[{id,title,type,report_value,kind,options,...}], props={title: value},
   range=(backtest_from_ms, backtest_to_ms)."""
 from __future__ import annotations
 
-import csv, json, os, pickle, hashlib
+import json, os, pickle, hashlib
 
 import tvexport as TX
 
-ROOT = "/workspace/tv_export/v2_b1b87b3c"
-COMBINED = os.path.join(ROOT, "combined")
-REPORT_CSV = os.path.join(ROOT, "alignment_report.csv")
+ROOT = ""
+COMBINED = ""
+REPORT_CSV = ""
+
+_MISSING = (
+    "Set PINE2PY_TV_ALIGNED or PINE2PY_TV_BATCH4 to a local export directory. "
+    "Do not commit that directory."
+)
+
+
+def configure(root):
+    """Point the loader at a local export. Does not record the path in the repo."""
+    global ROOT, COMBINED, REPORT_CSV
+    if not root:
+        raise SystemExit(_MISSING)
+    combined = os.path.join(root, "combined")
+    COMBINED = combined if os.path.isfile(os.path.join(combined, "strategies.json")) else root
+    ROOT = root
+    report = os.path.join(root, "alignment_report.csv")
+    REPORT_CSV = report if os.path.isfile(report) else os.path.join(COMBINED, "alignment_report.csv")
 
 
 def use_batch4():
-    """Kevin's batch 4 (v3_6c0346dc): 50 BTC/ETH strategies on Binance/Coinbase/OKX in the
-    same snapshot-aligned format (bilingual BOM headers, strategies.json with trades/inputs/
-    report_settings); alignment_report.csv sits next to strategies.json."""
-    global ROOT, COMBINED, REPORT_CSV
-    ROOT = COMBINED = "/workspace/tv_export/v3_6c0346dc/tradingview_strategies_batch4"
-    REPORT_CSV = os.path.join(ROOT, "alignment_report.csv")
+    """Same snapshot-aligned format, read from PINE2PY_TV_BATCH4."""
+    configure(os.environ.get("PINE2PY_TV_BATCH4", ""))
 
 
 def _eng_keys(d):
@@ -28,6 +43,8 @@ def _eng_keys(d):
 
 
 def load_aligned():
+    if not COMBINED:
+        configure(os.environ.get("PINE2PY_TV_ALIGNED", ""))
     files = [os.path.join(COMBINED, "strategies.json"), REPORT_CSV, __file__, TX.__file__]
     key = hashlib.sha1(repr([(f, os.path.getmtime(f)) for f in files]).encode()).hexdigest()[:16]
     cp = f"/tmp/tvaligned_{key}.pkl"
@@ -37,6 +54,7 @@ def load_aligned():
         except Exception:       # noqa: BLE001
             pass
     ok = {r["Strategy id"] for r in TX._rows(REPORT_CSV) if r["Result"] == "pass"}
+    fixes = TX.symbol_fix()
     out = []
     for d in json.load(open(files[0], encoding="utf-8")):
         row = {k: ("" if v is None else str(v)) for k, v in _eng_keys(
@@ -44,8 +62,8 @@ def load_aligned():
         sid = row["Strategy id"]
         if sid not in ok:
             continue
-        if sid in TX.SYMBOL_FIX:          # traded prices contradict the report's symbol
-            row["Symbol export"], row["Symbol"] = row["Symbol"], TX.SYMBOL_FIX[sid]
+        if sid in fixes:          # optional local override when the exported symbol is wrong
+            row["Symbol export"], row["Symbol"] = row["Symbol"], fixes[sid]
         trades = [{k: ("" if v is None else str(v)) for k, v in _eng_keys(t).items()} for t in d["trades"]]
         rng = ((d.get("report_settings") or {}).get("dateRange") or {}).get("backtest") or {}
         out.append({"id": sid, "batch": "a" + row["Batch"], "dir": COMBINED, "row": row, "aligned": True,
@@ -130,8 +148,7 @@ def _convert(i, kind, options=None):
 
 
 def _norm(t):
-    """TV shows input titles whitespace-normalised (AcsNIzBt '  Order Type' -> 'Order Type';
-    snapshot titles carry U+00A0)."""
+    """TV shows input titles whitespace-normalised (leading spaces dropped; U+00A0 becomes a space)."""
     return " ".join(str(t).replace("\xa0", " ").split()) if t is not None else None
 
 

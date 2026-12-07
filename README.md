@@ -9,10 +9,10 @@ python -m venv .venv && .venv/bin/pip install -e .[dev]
 pine2py transpile examples/supertrend_strategy.pine -o out/st.py   # Pine -> Python
 pine2py ir examples/supertrend_strategy.pine -o out/st.ir.json      # JSON IR (engine boundary)
 pine2py backtest examples/supertrend_strategy.pine \
-        --data /workspace/data/BINANCE_BTCUSDC_4h.csv \
+        --data bars.csv \
         --trades out/trades.csv --summary out/summary.json [--format tv] [--profile tv|reference] \
-        [-i "ATR Period=14"]
-python tools/compare_trades.py out/trades.csv /workspace/data/st_trades_full.csv
+        [-i "ATR length=10"]
+python tools/compare_trades.py out/trades.csv reference_trades.csv
 pytest -q
 ```
 

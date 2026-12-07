@@ -8,8 +8,8 @@ Sources used:
   "Strategies" page for the broker emulator / margin-call algorithm and the reference pseudo-code
   for ta.sma/ema/rma/rsi/supertrend.
 * General knowledge of Pine Script syntax and semantics.
-* Black-box outputs only: `data/st_trades_full.csv` (trade list produced by another engine) was
-  used solely as expected output for comparison; the `reference` broker profile is an empirical fit
-  to that output, not derived from code.
+* Black-box trade lists were compared locally and are not part of this repository. The
+  `reference` broker profile is an empirical fit to one such list, not derived from another
+  engine's source.
 
 Grammar, AST, IR, code generator and runtime are original work. Not legal advice.

@@ -3,14 +3,17 @@
 Tiers
   exact   the same exchange's own public API as TradingView's feed for that symbol
   approx  a different feed (other venue, index proxy, Yahoo continuous futures, ...)
-Cache: /workspace/data/tv/<source>_<ticker>_<tf>_<start>_<end>.csv (columns as load_csv expects).
+Cache: $PINE2PY_DATA_CACHE/<source>_<ticker>_<tf>_<start>_<end>.csv (default .cache/tv).
 Bars are aligned like TradingView's 24x7 crypto sessions: intraday bars anchored at 00:00 UTC,
 weeks start Monday 00:00 UTC, months on calendar months."""
 from __future__ import annotations
 
 import csv, datetime as dt, json, os, time, urllib.parse, urllib.request
 
-CACHE = "/workspace/data/tv"
+CACHE = os.environ.get(
+    "PINE2PY_DATA_CACHE",
+    os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".cache", "tv"),
+)
 H = {"User-Agent": "Mozilla/5.0"}
 DAY = 86_400_000
 
@@ -465,8 +468,7 @@ def resolve(symbol):
         if q == "USD" and perp:
             return "exact", "binance-coinm", b + "USD_PERP", "Binance COIN-M perpetual"
         if q == "USD":
-            # Binance's own spot <B>USD books are recent (BTCUSD listed late 2025) while TV's
-            # BINANCE:<B>USD history is older (7nv3hTpO trades from 2020): USDT proxy
+            # Binance spot <B>USD books are recent, while older BINANCE:<B>USD history is the USDT book.
             return "approx", "binance-fut" if perp else "binance", b + "USDT", f"{symbol} proxied by Binance {b}USDT"
         return "exact", ("binance-fut" if perp else "binance"), base_t, ""
     if ex == "BYBIT" and b:
@@ -474,8 +476,7 @@ def resolve(symbol):
     if ex == "COINBASE" and b and perp:
         return "exact", "coinbase-adv", f"{b}-PERP-INTX", "Coinbase International perpetual (Advanced Trade public candles)"
     if ex == "COINBASE" and b and q == "USDC" and not perp:
-        # Coinbase merged its USDC books into USD (2023); the public API has no <B>-USDC candles
-        # black-box: b6zu2RjR (COINBASE:ETHUSDC 1H, 589 trades) matches ETH-USD candles 99.7 %
+        # Coinbase merged its USDC books into USD; the public API has no <B>-USDC candles.
         return "exact", "coinbase", f"{b}-USD", f"{symbol} = Coinbase {b}-USD (USDC books merged into USD)"
     if ex == "COINBASE" and b and not perp:
         return "exact", "coinbase", f"{b}-{q}", ""

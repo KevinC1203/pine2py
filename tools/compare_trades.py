@@ -2,7 +2,7 @@
 """Trade-by-trade diff between a pine2py trades CSV and a reference trades CSV.
 
 Black-box comparison only.  The reference may be:
-  * data/st_trades_full.csv style (entry_time_utc, exit_time_utc, entry_price, ...)
+  * pine2py trades CSV (entry_time_utc, exit_time_utc, entry_price, ...)
   * a pine2py flat trades CSV
   * a TradingView "List of Trades" export (Trade #, Type, Signal, Date/Time, Price, Contracts, Profit)
 Trades are aligned by (entry_time, exit_time, exit kind); each aligned pair is

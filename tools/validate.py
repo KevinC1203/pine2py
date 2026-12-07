@@ -1,19 +1,21 @@
-"""Batch validation harness for public TradingView strategies (private testing only).
+"""Local harness for scripts kept outside this repository.
 
-usage: python tools/validate.py [slug ...]        (default: every tvscan page not yet in INDEX.csv)
-       python tools/validate.py --all             (re-run everything)
+usage: python tools/validate.py [slug ...]
+       python tools/validate.py --all
 
-For each script: write tests/strategies/<slug>.pine with a provenance header, transpile, fetch
-free public data for the chart symbol/timeframe shown on the script page, backtest, parse any
-performance numbers published in the description and record the outcome in INDEX.csv."""
+PINE2PY_TVSCAN is a local directory (not committed) with page metadata and sources.
+Downloaded copies go to tests/strategies/, which is gitignored. Do not commit them."""
 import csv, json, multiprocessing as mp, os, re, sys, time, traceback
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-sys.path.insert(0, "/workspace/data")
-sys.path.insert(0, "/workspace/tvscan")
+_DATA = os.environ.get("PINE2PY_DATA", "")
+TV = os.environ.get("PINE2PY_TVSCAN", "")
+if _DATA:
+    sys.path.insert(0, _DATA)
+if TV:
+    sys.path.insert(0, TV)
 sys.path.insert(0, os.path.join(ROOT, "tools"))
-TV = "/workspace/tvscan"
 SDIR = os.path.join(ROOT, "tests", "strategies")
 INDEX = os.path.join(SDIR, "INDEX.csv")
 FIELDS = ["slug", "name", "author", "url", "symbol", "tf", "data_source", "bars", "features", "status",

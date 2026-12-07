@@ -839,8 +839,7 @@ class Engine:
         self.ctx.last_bar_time = bars[-1].time if bars else NA
         # barstate.islastconfirmedhistory: "the bar immediately preceding the real-time bar, if
         # market is open", else the last bar. A 24x7 feed's last bar is the export-time forming
-        # bar (black-box batch 4 OmrCq7H3: close_all on it fills at the 2026-08-08 daily close,
-        # one bar before the data's last 08-09 bar)
+        # bar (close_all on that bar fills one bar before the last loaded bar)
         lc = n - 2 if (self.ctx.syminfo_session == "24x7" and n > 1 and not os.environ.get("TV_LCH_LAST")) else n - 1
         self.ctx.lastconfirmed_index = lc
         # chart.left/right_visible_bar_time: no chart viewport in a backtest; treat the whole

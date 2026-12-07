@@ -85,8 +85,8 @@ class BrokerConfig:
 PROFILES = {
     # Behaviour as literally described in the TradingView manual.
     "tv": {},
-    # Matches the black-box reference results in data/st_trades_full.csv
-    # (quantities rounded to 6 decimals, margin-call size rounded up to a whole unit).
+    # Optional comparison profile (quantities rounded to 6 decimals, margin-call size
+    # rounded up to a whole unit). Not a documented TradingView rule.
     # The qty rule is an *empirical fit* to that black-box output (floor with a
     # +0.19 step tolerance); it is not a documented TradingView behaviour.
     "reference": {"qty_rounding": "floor_eps", "qty_round_eps": 0.19,
@@ -231,8 +231,7 @@ class Broker:
         """Chart-to-account currency rate for the current bar.  TV manual (Strategies /
         Currency): a strategy whose account currency differs from the chart's uses the
         previous daily value of the currency pair and multiplies all monetary values by it
-        (the host supplies `fx`; black-box pWT8wmAC: per-trade P&L = chart P&L x previous
-        UTC day's USDT/USD close)."""
+        (the host supplies `fx` as the previous daily chart-to-account rate)."""
         if self.fx is None or self.bar is None:
             return 1.0
         r = self.fx(self.bar["time"])
@@ -293,8 +292,7 @@ class Broker:
             r = self.rate()
             money /= r
         # percent_of_equity: the order value plus its commission must fit into `money`.
-        # cash: the order value alone is `money` (black-box: 4DkeA0yv 1000 cash at 13.471 ->
-        # 74.233 = floor(1000 / 13.471); NoxpUsDz, glkDiVaQ, JBkhGG04 likewise)
+        # cash: the order value alone is `money` (quantity = floor(cash / price))
         if c.default_qty_type == "cash":
             q = money / price
         elif c.commission_type == "percent":
@@ -325,9 +323,8 @@ class Broker:
             return
         if order.kind in ("entry", "order") and order.qty is None:
             if self._cof and not is_na(self.price) and not os.environ.get("TV_COF_SIZE_CLOSE"):
-                # black-box (ATF5bdhc cash 10 re-entry at the 00:48 open 0.07408 -> 134.989 =
-                # 10 / 0.07408; 8qSr57Sx): an order placed by a calc_on_order_fills execution is
-                # sized at the price of the tick that execution runs on, not the bar's close
+                # an order placed by a calc_on_order_fills execution is sized at the price of
+                # the tick that execution runs on, not the bar's close
                 close_price = self.price
             px = self._fill_px(close_price) if not is_na(close_price) else close_price
             lvl = order.limit if order.limit is not None and not is_na(order.limit) else order.stop
@@ -336,24 +333,19 @@ class Broker:
                 (lvl >= close_price if lng else lvl <= close_price) if order.limit is not None and not is_na(order.limit)
                 else (lvl <= close_price if lng else lvl >= close_price))
             if lvl is not None and not is_na(lvl) and order.kind in ("entry", "order") and not marketable:
-                # black-box (4BrEQ7T, 100% of equity, stop entry): a limit/stop entry is sized
-                # at its own order price (10000 / 423.09 = 23.635633)
+                # a limit/stop entry that is not yet marketable is sized at its own order price
                 up = (order.limit is None) == (order.direction == LONG)
                 px = self._to_tick(lvl, up=up) if self.cfg.tick_round_orders else lvl
             elif marketable:
-                # black-box (JqHBw7D3, 100% of equity, limit buy at close + 3 ticks: 1000 /
-                # 34.12 = 29.279, not / 34.15): a limit/stop entry already marketable at the
-                # close is sized at the tick-rounded close like a market order
+                # a limit/stop entry already marketable at the close is sized at the
+                # tick-rounded close like a market order
                 pass
             elif self._is_market(order) and not is_na(px) and self.cfg.default_qty_type != "cash" and \
                     (self.cfg.margin_long if order.direction == LONG else self.cfg.margin_short) > 0:
                 # a market order is sized at the price it is expected to fill at: the close
-                # moved by the slippage against the order (black-box: TV exports with
-                # slippage size 10% of equity at close -/+ slippage ticks).  Only with a margin
-                # requirement: with margin 0 (v5 default; JqHBw7D3 v6 margin_long=0,
-                # 4b2zWsyX/5fFW7vOH v5) TV sizes at the tick-rounded close without slippage.
-                # Cash sizing never carries slippage (JBkhGG04 v6, margin 100, slippage 2:
-                # 100 cash short at close 8.07 -> 12.3915, long at close 8.32 -> 12.0192).
+                # moved by the slippage against the order. Only with a margin requirement:
+                # with margin 0 (the v5 default) sizing uses the tick-rounded close and no
+                # slippage. Cash sizing never carries slippage.
                 px = self._slip(px, 1 if order.direction == LONG else -1)
             # equity is marked at the close; only the unit price carries the slippage
             order.qty = self.default_qty(px, close_price)
@@ -376,9 +368,7 @@ class Broker:
                 for o in self.pending:     # a re-issued exit keeps its trailing-stop state
                     if o.kind == "exit" and o.id == order.id:
                         # ... unless its activation level moved: re-issued with a new
-                        # trail_price it restarts (black-box batch 4 wZaUyI1j: trail_price =
-                        # low + 10 each bar; on 2016-08-28 TV's stop sits 2 ticks above the
-                        # 11.18 issuing close, not above the earlier 11.17 low)
+                        # trail_price it restarts from the new activation level
                         if (o.trail_price == order.trail_price and o.trail_points == order.trail_points) \
                                 or os.environ.get("TV_TRAIL_KEEP"):
                             order.trail_state = o.trail_state
@@ -388,10 +378,8 @@ class Broker:
                 order.seq = self._seq
             self.pending = [o for o in self.pending if not (o.id == order.id and o.kind == order.kind)]
         elif order.kind == "close":
-            # Black-box (FIFO grids 3VLM19TH / ABkXz6BY / 9pHwOZsM: a bar that crosses several
-            # levels calls strategy.close() for several entry ids, yet every one of 898 exit
-            # times shows a single close order -- the last one called): under FIFO a pending
-            # strategy.close() order is replaced by a later strategy.close() call.
+            # Under FIFO, several strategy.close() calls on one bar leave a single pending
+            # close: the last one called. A later close replaces the earlier pending close.
             fifo = self._fifo()
             self.pending = [o for o in self.pending if not (o.kind == "close" and (fifo or o.id == order.id))]
         elif order.kind == "close_all":
@@ -428,8 +416,7 @@ class Broker:
             # the last leg (low/high -> close) also happens before the script's close
             # execution, so it runs against the orders as they stood at the bar's open: an exit
             # the script re-issues every bar is a modification made at the close and must not
-            # sit out the leg (black-box batch 4 aVzNdTMg 2022-01-03 20:00: a short's trailing
-            # take-profit activates at 3711.44, the low is 3681.62, the stop 3681.99 fills on
+            # sit out the leg (a trailing exit re-issued at the close must still be eligible on
             # the low->close leg of the same bar)
             self._process_price_orders(prev, bar["close"], bar)
             self._lastleg_done = True
@@ -466,13 +453,11 @@ class Broker:
         self._check_margin(o, bar)
         if self.fills != n0:
             run()
-            # black-box (ATF5bdhc, calc_on_order_fills): a market order placed by the
-            # execution that follows a fill at the open fills at that same open price (TV:
-            # exit 0.07408 at the 00:48 open, re-entry 0.07408), not on the next tick
+            # a market order placed by the execution that follows a fill at the open
+            # fills at that same open price, not on the next tick
             if not os.environ.get("TV_COF_OPEN_NEXT_TICK"):
-                # black-box ATF5bdhc 01:27: only one such round fills at the open (short entry
-                # at the open, condition close at the open); the long placed by the execution
-                # after that close fills on the next tick (the low 0.07877), see below
+                # only one such round fills at the open; an order placed by the execution
+                # after that close fills on the next tick and is sized there (see below)
                 for _ in range(1 if not os.environ.get("TV_COF_OPEN_CHAIN") else 10):
                     n1 = self.fills
                     for od in list(self.pending):
@@ -507,7 +492,7 @@ class Broker:
                             and od in self.pending:
                         self.pending.remove(od)
                         if od.auto_sized and not os.environ.get("TV_COF_SIZE_EXEC"):
-                            # sized at that tick too (TV 126.951 = 10 / 0.07877, not 10 / 0.0789)
+                            # sized at that tick too (cash / tick price, not cash / the open)
                             q = self.default_qty(target)
                             if not is_na(q) and q > 0:
                                 od.qty = q
@@ -515,10 +500,8 @@ class Broker:
             for od in list(self.pending):
                 if self._is_market(od) and od.created_bar == bar["index"] and 0 < od.created_tick < self._tick \
                         and od in self.pending and os.environ.get("TV_COF_NEXT_TICK"):
-                    # (off by default) black-box ATF5bdhc: a market order placed by the
-                    # execution after an intrabar (high/low leg) fill waits for the next bar's
-                    # open (TV: trailing exit at 0.07993 on the 00:54 bar, re-entry at the
-                    # 00:57 open 0.077, not at the 00:54 close 0.07703); 50.9 -> 88.5 %
+                    # (off by default) a market order placed by the execution after an
+                    # intrabar (high/low leg) fill waits for the next bar's open
                     self.pending.remove(od)
                     self._execute(od, target, bar)
             if i < 3:
@@ -533,11 +516,9 @@ class Broker:
         prev = self.price if not is_na(self.price) else bar["open"]
         self._phase = "close"
         if not os.environ.get("TV_KEEP_ORPHAN_EXITS"):
-            # black-box (4b2zWsyX: strategy.exit("Long Exit", from_entry="Trap Long") is issued
-            # every bar while only "Trap Short" is open; TV never fills it against a later
-            # "Trap Long" whose stop/limit were computed during the short): an exit issued for
-            # an entry id with no open trade and no pending entry order does not survive the
-            # script execution that issued it.
+            # an exit issued for an entry id with no open trade and no pending entry
+            # does not survive to fill against a later entry of that id. Drop it at the
+            # end of the script execution that issued it.
             live = {t.entry_id for t in self.open} | {o.id for o in self.pending if o.kind == "entry"}
             self.pending = [o for o in self.pending if not (
                 o.kind == "exit" and o.from_entry is not None and o.from_entry not in live
@@ -605,8 +586,7 @@ class Broker:
 
     def _to_tick(self, price, up):
         """Snap an order price to the tick grid, away from the market: buy limits and sell
-        stops down, sell limits and buy stops up.  (Black-box evidence from TradingView
-        exports: a long's take-profit 14.9129 fills at 14.92, its stop 13120.1149 at 13120.1.)"""
+        stops down, sell limits and buy stops up."""
         mt = self.cfg.mintick
         if not mt or price is None or is_na(price):
             return price
@@ -657,9 +637,8 @@ class Broker:
             kind = self._fill_kind
             tr = self._trail_fill(od, t, p_from, lo, hi)
             if tr is not None:
-                # within one leg the level the price reaches first fills (black-box 6hnGTVTM:
-                # a short's trailing stop 231.17 fills on the low->high leg before its
-                # fixed stop 247.61)
+                # within one leg the level the price reaches first fills (a trailing stop
+                # can fill before a fixed stop that sits further along the same leg)
                 up = (hi if p_from == lo else lo) > p_from
                 raw = None if px is None else (px - self._slip(px, side) + px if kind == "stop" else px)
                 if px is None or (tr < raw if up else tr > raw):
@@ -674,7 +653,7 @@ class Broker:
             qty = t.qty
             if od.qty is not None:
                 # explicit exit quantities are floored to the qty step like entries
-                # (black-box YdPN7mVe: 40% of 426.1098 exits 170.4439, leaving 0.0001 open)
+                # (a partial exit leaves the remainder open)
                 qty = min(qty, self._round_qty(od.qty))
                 if qty <= 0:
                     continue
@@ -682,9 +661,8 @@ class Broker:
                 # percentage of the entry's traded quantity, capped by what is still open
                 qty = min(t.qty, self._round_qty(t.orig_qty * od.qty_percent / 100.0))
             if self.cfg.exit_qty_reservation:
-                # Black-box (1tMfiPij: 'SL/TSL L' then 'TP L' for the same entry, both full size;
-                # TV never fills 'TP L' in 1,100 trades): exit orders reserve the entry's quantity
-                # in creation order, so a later full-size exit has nothing left to close.
+                # exit orders reserve the entry's quantity in creation order, so a later
+                # full-size exit has nothing left to close.
                 qty = min(qty, max(0.0, t.qty - self._reserved_before(od, t)))
                 if qty <= 1e-12:
                     continue
@@ -731,14 +709,13 @@ class Broker:
         mt = self.cfg.mintick
         stt = od.trail_state.setdefault(id(t), {})
         act = od.trail_price if od.trail_price is not None else t.entry_price + t.direction * od.trail_points * mt
-        # Black-box (1Y4pNLSm): a fractional trail_offset is truncated to whole ticks.
+        # a fractional trail_offset is truncated to whole ticks.
         off = (math.floor(od.trail_offset + 1e-9) if self.cfg.tick_round_orders else od.trail_offset) * mt
         p_to = hi if p_from == lo else lo
         if off <= 0 and not stt.get("on") and not os.environ.get("TV_TRAIL0_FOLLOW"):
             # zero offset (also a fractional one truncated to 0 ticks): the stop sits on the
-            # price the moment the activation level trades, so it fills there (black-box batch 4
-            # rXKcOXbw: short at 16714.96, trail_points 250, trail_offset 0.05 -> exit 16712.46 =
-            # the activation level, not the bar's low 16676.74; aligned A48GRBwD likewise)
+            # price the moment the activation level trades, so it fills at that level
+            # rather than running on to the bar's extreme.
             if (hi >= act) if t.direction > 0 else (lo <= act):
                 stt["on"] = True
                 return max(act, p_from) if t.direction > 0 else min(act, p_from)
@@ -748,9 +725,7 @@ class Broker:
                 and not os.environ.get("TV_TRAIL_NO_REF") \
                 and ((ref >= act) if t.direction > 0 else (ref <= act)):
             # an exit issued while the trade is open whose activation level is already passed at
-            # the issuing close is live from that close and trails from it (black-box batch 4
-            # wZaUyI1j: long from 14.00, exit issued at the 14.10 close with trail_price 4.59 and
-            # a 2-tick offset; TV fills at the next open 14.06, below the 14.08 stop)
+            # the issuing close is live from that close and trails from it.
             stt["on"] = True
             stt["best"] = ref
         if p_to == p_from and stt.get("on") and "best" in stt:
@@ -867,9 +842,8 @@ class Broker:
                 self._open_trade(od.id, d, qty, px, bar, od.comment)
 
     def _funded(self, d, qty, px):
-        """Black-box (2CFPtrWZ, 1 BTC fixed, 100% margin): TV never opens an entry whose
-        required margin exceeds the funds still available; such an entry is skipped.  The
-        check prices the order at the close it was placed on (sizing reference)."""
+        """Skip an entry whose required margin exceeds the funds still available.
+        The check prices the order at the close it was placed on (sizing reference)."""
         if not self.cfg.reject_unfunded_entries:
             return True
         ratio = (self.cfg.margin_long if d > 0 else self.cfg.margin_short) / 100.0

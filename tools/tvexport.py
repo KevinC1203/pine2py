@@ -1,16 +1,34 @@
-"""Loader for the TradingView Strategy Tester exports (black-box ground truth).
+"""Loader for local TradingView Strategy Tester exports (not shipped with this repo).
 
-Two batches, each: strategies.csv (one row per strategy, chart properties used for the
-report), trades.csv (List of Trades: one Entry and one Exit row per trade), source/*.pine.
-Headers are bilingual "中文 English"; we key on the English part."""
+Each directory in PINE2PY_TV_EXPORT (os.pathsep-separated) contains strategies.csv
+(one row per script, chart properties used for the report), trades.csv (List of Trades:
+one Entry and one Exit row per trade), and source/*.pine. Headers may be bilingual
+"中文 English"; we key on the English part.
+
+Optional PINE2PY_SYMBOL_FIX is a local JSON object of export id -> symbol. It is not
+committed."""
 from __future__ import annotations
 
-import csv, math, os, re
+import csv, json, math, os, re
 from datetime import datetime, timezone
 
-BATCHES = [("b1", "/workspace/tv_export/z_fc7818b6/tradingview_strategies"),
-           ("b2", "/workspace/tv_export/z_7dbe347b/tradingview_strategies_batch2"),
-           ("b3", "/workspace/tv_export/z_cfcf8468/tradingview_strategies_batch3")]
+
+def batches():
+    """Local export directories. Empty when PINE2PY_TV_EXPORT is unset."""
+    raw = os.environ.get("PINE2PY_TV_EXPORT", "")
+    return [(f"b{i + 1}", p) for i, p in enumerate(p for p in raw.split(os.pathsep) if p)]
+
+
+def symbol_fix():
+    """Optional local id -> symbol map. Empty when PINE2PY_SYMBOL_FIX is unset."""
+    path = os.environ.get("PINE2PY_SYMBOL_FIX", "")
+    if not path:
+        return {}
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
+    if not isinstance(data, dict):
+        raise ValueError("PINE2PY_SYMBOL_FIX must be a JSON object of id -> symbol")
+    return {str(k): str(v) for k, v in data.items()}
 
 
 def _eng(h):
@@ -84,37 +102,16 @@ def chart_overrides(s):
     return ov
 
 
-# Export rows whose "Symbol" disagrees with the traded prices (the chart symbol was changed
-# after the report was captured).  Evidence noted per entry.
-SYMBOL_FIX = {
-    # TV fills 190.15 on 2025-01-01 11:00 UTC = DELTAIN SOLUSD.P 30m open (BTC traded ~94k)
-    "1tMfiPij": "DELTAIN:SOLUSD.P",
-    # TV fills 76036 / 78315.5 on 2025-04-07 13:30/13:45 UTC = DELTAIN BTCUSD.P 15m closes
-    # (0.5 tick; Bitstamp closes 75963 / 78315).  Script title says "Delta Ready".
-    "3oRCg8s3": "DELTAIN:BTCUSD.P",
-    # Exported as COINBASE:BTCUSDC.P but TV fills are 54.409 (2023-11-22 04:00 UTC) .. ~60:
-    # of 3391 Binance/Coinbase pairs probed only SOL books contain 6 sampled fill prices.
-    "BjLwxoH4": "COINBASE:SOLUSDC.P",
-    # Probe of 3391 Binance/Coinbase pairs (6 sampled TV fill prices each, black-box):
-    "Y41VPgEV": "COINBASE:DOGEUSD",      # exported COINBASE:BTCUSD; fills 0.1981.. = DOGE
-    "5f6Y0HS9": "BINANCE:TRXUSDT",       # exported COINBASE:BTCUSD; fills 0.1 / 0.11 = TRX
-    "6I0p6rPM": "BINANCE:ZECUSDT.P",     # exported BINANCE:ETHUSDT.P; fills = ZEC
-    # exported BINANCE:SOLUSDT; fills sit on the perp (09:40 open 85.14 - 1 tick = 85.13, spot 85.18)
-    "97S8QHLT": "BINANCE:SOLUSDT.P",
-    # batch 4: exported BINANCE:ETHUSDT 1H; 20/20 entry prices = COINBASE ETH-USD bar opens (3835.68 at 2022-01-03 12:00 UTC)
-    "aVzNdTMg": "COINBASE:ETHUSD",
-    "2EEuy0st": "BINANCE:AXSUSDT",       # exported BINANCE:VETUSDT.P; trade 1 exact on AXS spot (7.577 -> 7.354)
-    "AR2MUnwH": "BINANCE:PAXGUSDT.P",    # exported BINANCE:1000PEPEUSDT.P; fills = PAXG
-    # (1BJZkv2N, exported as BINANCE:RIVERUSDT.P, trades gold ~4689; Binance XAUUSDT.P is
-    # the only probed pair in range but its 5m opens are ~3 off TV's fills: not the feed.)
-}
-
-
 def load_batches():
     """-> list of strategy dicts with keys: id, batch, dir, row, trades (list of dict), src_path.
     Parsed once and cached (pickle keyed by the export files' mtimes and this module's)."""
     import pickle, hashlib
-    files = [os.path.join(d, f) for _, d in BATCHES for f in ("trades.csv", "strategies.csv")] + [__file__]
+    dirs = batches()
+    fixes = symbol_fix()
+    files = [os.path.join(d, f) for _, d in dirs for f in ("trades.csv", "strategies.csv")] + [__file__]
+    fix_path = os.environ.get("PINE2PY_SYMBOL_FIX", "")
+    if fix_path:
+        files.append(fix_path)
     key = hashlib.sha1(repr([(f, os.path.getmtime(f)) for f in files if os.path.exists(f)]).encode()).hexdigest()[:16]
     cp = f"/tmp/tvexport_{key}.pkl"
     if os.path.exists(cp):
@@ -122,24 +119,24 @@ def load_batches():
             return pickle.load(open(cp, "rb"))
         except Exception:       # noqa: BLE001
             pass
-    out = _load_batches()
+    out = _load_batches(dirs, fixes)
     tmp = cp + f".{os.getpid()}"
     pickle.dump(out, open(tmp, "wb"))
     os.replace(tmp, cp)
     return out
 
 
-def _load_batches():
+def _load_batches(dirs, fixes):
     out = []
-    for b, d in BATCHES:
+    for b, d in dirs:
         trades = {}
         for r in _rows(os.path.join(d, "trades.csv")):
             trades.setdefault(r["Strategy id"], []).append(r)
         for s in _rows(os.path.join(d, "strategies.csv")):
             sid = s["Strategy id"]
-            if sid in SYMBOL_FIX:
+            if sid in fixes:
                 s["Symbol export"] = s["Symbol"]
-                s["Symbol"] = SYMBOL_FIX[sid]
+                s["Symbol"] = fixes[sid]
             out.append({"id": sid, "batch": b, "dir": d, "row": s,
                         "src_path": os.path.join(d, "source", s["Source file name"]),
                         "trades": pair_trades(trades.get(sid, []))})

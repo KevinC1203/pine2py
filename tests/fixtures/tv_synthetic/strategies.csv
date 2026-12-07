@@ -1,0 +1,2 @@
+Strategy id,Strategy name,Symbol,Timeframe,Source file name,Qty type,Qty value,Commission type,Commission value,Initial capital,Slippage (ticks),Pyramiding,Process orders on close
+synth001,Synthetic MA cross,BINANCE:BTCUSDT,60,synth_ma.pine,fixed,1,percent,0,10000,0,1,false

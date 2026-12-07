@@ -21,9 +21,8 @@ import tvexport as TX   # noqa: E402
 import tvdata as TD     # noqa: E402
 import tvaligned as TA  # noqa: E402
 
-# --aligned: Kevin's v2 dataset (inputs + properties from the report snapshot)
+# --aligned / --batch4: local snapshot-aligned exports (PINE2PY_TV_ALIGNED / PINE2PY_TV_BATCH4).
 ALIGNED = "--aligned" in sys.argv or "--batch4" in sys.argv
-# --batch4: Kevin's batch 4 (same aligned format; tests/tv_validation/batch4, REPORT_batch4.md)
 BATCH4 = "--batch4" in sys.argv
 if BATCH4:
     TA.use_batch4()
@@ -70,8 +69,8 @@ def instrument(strats):
         pd_ = [d for d in (strat_price_dec(s) for s in ss) if d is not None]
         qd = [strat_qty_dec(s) for s in ss]
         qd = [d for d in qd if d is not None and 0 < d < 9]
-        # mintick: the most common per-strategy precision (one strategy whose fills happen to
-        # be whole numbers -- ZmAd0aMi on COINBASE:BTCUSD -- must not coarsen the whole symbol)
+        # mintick: the most common precision on this symbol (a script whose fills happen to
+        # be whole numbers must not coarsen the whole symbol)
         from collections import Counter
         pc = Counter(pd_).most_common()
         pt = max(d for d, n in pc if n == pc[0][1]) if pc else 2
@@ -80,10 +79,9 @@ def instrument(strats):
 
 
 def infer_chart_tf(s, ptf):
-    """Black-box: the export's Timeframe column is sometimes not the chart the report was
-    taken on (aZu9nEeK: '4H' but 1511/1528 fills at whole minutes).  For 24/7 symbols (no
-    session anchor), when most fill times are off the stated bar grid, the chart timeframe
-    is the gcd of the fill times (a 3m chart puts ~80% of fills off a 15m grid)."""
+    """The export's Timeframe column is sometimes not the chart the report was taken on.
+    For 24/7 symbols (no session anchor), when most fill times are off the stated bar grid,
+    the chart timeframe is the gcd of the fill times (a 3m chart puts most fills off a 15m grid)."""
     import math
     if ptf[-1] in "WMS" or TD.session_anchor(s["row"]["Symbol"]):
         return ptf
@@ -94,8 +92,8 @@ def infer_chart_tf(s, ptf):
         return ptf
     off = sum(1 for x in ts if x % span)
     if off / len(ts) <= 0.5:
-        # ... or coarser than stated (Y41VPgEV '1H', 5f6Y0HS9 '1D': every fill on a Monday
-        # 00:00 UTC = weekly bars; all fills at 00:00 UTC on an intraday chart = daily bars)
+        # ... or coarser than stated: every fill on a Monday 00:00 UTC is a weekly chart;
+        # every fill at 00:00 UTC on an intraday label is a daily chart.
         day, week = 86_400_000, 7 * 86_400_000
         # (>= 98%: a realtime close on the last, still-open bar can fall off the grid)
         if span < week and sum((x - 4 * day) % week == 0 for x in ts) >= 0.98 * len(ts):
@@ -171,10 +169,9 @@ def run_one(job):
     bars = load_csv(d["path"])
     qd, pdp = inst.get(row["Symbol"], (None, 2))
     mintick = 10.0 ** -pdp
-    # Black-box (TgXEkOq4, BITSTAMP:BTCUSD 5m, tick 1): stop levels built from highs/lows match TV
-    # only with the feed's full precision (79675.27 + 50 -> buy stop 79726), while every fill is
-    # quoted on the tick grid.  So by default the script sees raw feed prices and the broker
-    # rounds fills (round_fills); TV_ROUND_OHLC=1 restores the old rounded-feed mode.
+    # Stop levels built from highs and lows need the feed's full precision, while fills are
+    # quoted on the tick grid. By default the script sees raw feed prices and the broker
+    # rounds fills (round_fills); TV_ROUND_OHLC=1 restores rounded OHLC.
     rdec = max(pdp, strat_price_dec(s) or 0)
     from decimal import Decimal, ROUND_HALF_UP
     qz = Decimal(1).scaleb(-rdec)
@@ -197,7 +194,7 @@ def run_one(job):
     mc = 10.0 ** -qd if qd is not None else None
     if qd == 0 and (TX.chart_overrides(row).get("default_qty_type") or "") in ("percent_of_equity", "cash"):
         # equity-sized whole quantities that are all multiples of 10^k (k>=1) over >=10 trades:
-        # the contract step is 10^k (JVpFeVLc: low-priced token traded in lots of 100)
+        # the contract step is 10^k (a low-priced instrument traded in round lots)
         qs = [t["qty"] for t in s["trades"] if t.get("qty")]
         k = 0
         while len(qs) >= 10 and k < 6 and all(abs(q / 10 ** (k + 1) - round(q / 10 ** (k + 1))) < 1e-9 for q in qs):
@@ -492,12 +489,11 @@ def report_aligned():
         for r in sorted(rs, key=lambda r: (-(r.get("match_pct") or -1), r["id"])):
             w.writerow(r)
     A, B = _agg(rs), _agg([before[r["id"]] for r in rs if r["id"] in before])
-    L = ["# pine2py vs TradingView: aligned dataset (v2)", "",
-         f"Generated {time.strftime('%Y-%m-%d %H:%M')} (Asia/Taipei) by `tools/tv_validate.py --aligned`. "
-         "126 Binance/Coinbase strategies whose trades, inputs and Strategy properties come from the same "
-         "report snapshot; every input is set to its report value and every property to the snapshot value. "
-         "*Before* = the same strategies run with source defaults and the old export columns "
-         "(tests/tv_validation/results).  Match definitions as in REPORT.md.", "",
+    L = ["# pine2py vs a local aligned TradingView export", "",
+         f"Generated {time.strftime('%Y-%m-%d %H:%M')} by `tools/tv_validate.py --aligned`. "
+         "Local export only: trades, inputs and Strategy properties come from one snapshot; "
+         "every input is set to its snapshot value and every property to the snapshot value. "
+         "This file is generated output. Do not commit it.", "",
          "| run | strategies | run ok | TV trades | full % | near % | time % | 100 % | near >= 98 % |",
          "|---|---|---|---|---|---|---|---|---|"]
     for name, x in (("before (unaligned)", B), ("after (aligned)", A)):
@@ -529,8 +525,7 @@ def report_aligned():
 
 
 def report_batch4():
-    """REPORT_batch4.md: Kevin's batch 4 (50 BTC/ETH strategies, snapshot-aligned), numbers
-    for these 50 only.  Loser classes come from batch4/classes.json (hand-verified)."""
+    """REPORT_batch4.md for the local PINE2PY_TV_BATCH4 export. Do not commit the file."""
     rs = [json.load(open(os.path.join(RES, f))) for f in sorted(os.listdir(RES)) if f.endswith(".json")]
     cp = os.path.join(OUT, "classes.json")
     cls = json.load(open(cp)) if os.path.exists(cp) else {}
@@ -550,12 +545,11 @@ def report_batch4():
     p100 = sum(1 for r in ok if r["matched_full"] == r["tv_trades"] and r["ours_trades"] == r["tv_trades"])
     n98 = sum(1 for r in ok if (r.get("near_pct") or 0) >= 98)
     e90 = sum(1 for r in ok if (r.get("entry_pct") or 0) >= 90)
-    L = ["# pine2py vs TradingView: batch 4 (50 BTC/ETH strategies)", "",
-         f"Generated {time.strftime('%Y-%m-%d %H:%M')} (Asia/Taipei) by `tools/tv_validate.py --batch4`. "
-         "Source: /workspace/tv_export/v3_6c0346dc/tradingview_strategies_batch4 (alignment_criteria.txt: trades, "
-         "inputs and Strategy properties from the same published report snapshot; no truncated lists). Every input "
-         "is set to its report value, every property to the snapshot value, and the backtest window to the report's "
-         "date range (report_settings.dateRange.backtest). All numbers below are for these 50 strategies only.", "",
+    L = ["# pine2py vs a local snapshot-aligned TradingView export", "",
+         f"Generated {time.strftime('%Y-%m-%d %H:%M')} by `tools/tv_validate.py --batch4`. "
+         "Local export only (PINE2PY_TV_BATCH4). Every input is set to its snapshot value, every property "
+         "to the snapshot value, and the backtest window to the snapshot date range. "
+         "This file is generated output. Do not commit it.", "",
          "Definitions (per closed TV trade; open trades excluded):",
          "- **signal alignment** = TV trades for which one of our trades opens in the same direction on the same "
          "entry bar (multiset match on direction + entry time; exits, prices and quantities ignored).",
@@ -626,11 +620,11 @@ def report():
         w.writeheader()
         for r in sorted(rs, key=lambda r: (r.get("tier", ""), -r.get("match_pct", -1), r["id"])):
             w.writerow(r)
-    L = ["# pine2py vs TradingView Strategy Tester exports", "",
-         f"Generated {time.strftime('%Y-%m-%d %H:%M')} (Asia/Taipei) by `tools/tv_validate.py`. "
-         "Ground truth: Kevin's TradingView exports (3 batches, 300 strategies). A trade *matches* when direction, "
-         "entry/exit bar time, entry/exit price (±½ tick), quantity and net P&L agree; *near* allows ±1 tick, 0.1 % qty, 1 % P&L "
-         "(last-digit feed/level noise and its equity cascade).", ""]
+    L = ["# pine2py vs a local TradingView Strategy Tester export", "",
+         f"Generated {time.strftime('%Y-%m-%d %H:%M')} by `tools/tv_validate.py`. "
+         "Ground truth is the local export (PINE2PY_TV_EXPORT), which is not part of this repository. "
+         "A trade *matches* when direction, entry/exit bar time, entry/exit price (±½ tick), quantity and net P&L agree; "
+         "*near* allows ±1 tick, 0.1 % qty, 1 % P&L. Do not commit this file.", ""]
     L.append(f"Transpiled: {sum(1 for r in rs if r.get('transpiled'))}/{len(rs)}")
     L.append("")
     L.append("| tier | strategies | run ok | TV trades | time-matched | fully matched | trade match % | near match % | strategies 100% |")

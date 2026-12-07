@@ -5,8 +5,13 @@ trades, and for each expr: how often a bool expr is true, or (prefix '=') how of
 numeric expr is non-na.  Used to triage zero-trade strategies."""
 import collections, os, sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-for p in (ROOT, "/workspace/data", "/workspace/tvscan"):
-    sys.path.insert(0, p)
+DATA = os.environ.get("PINE2PY_DATA", "")
+TV = os.environ.get("PINE2PY_TVSCAN", "")
+if not TV:
+    sys.exit("Set PINE2PY_TVSCAN to a local script directory. Do not commit those scripts.")
+for p in (ROOT, DATA, TV):
+    if p:
+        sys.path.insert(0, p)
 import getdata, meta  # noqa: E402
 from pine2py import load_script  # noqa: E402
 from pine2py.runtime import Engine, SymbolInfo, load_csv  # noqa: E402
@@ -27,7 +32,7 @@ def _place(self, o, cp):
 B.Broker.place = _place
 slug, exprs = sys.argv[1], sys.argv[2:]
 m = meta.meta(slug)
-src = open(f"/workspace/tvscan/src/{slug}.pine", encoding="utf-8").read()
+src = open(os.path.join(TV, "src", f"{slug}.pine"), encoding="utf-8").read()
 src += "\n" + "\n".join((f"plot({e[1:]}, 'dbg{i}')" if e.startswith("=") else f"plot(({e}) ? 1 : 0, 'dbg{i}')")
                         for i, e in enumerate(exprs)) + "\n"
 d = getdata.fetch(m.get("symbol"), m.get("interval"))

@@ -57,7 +57,8 @@ def one(s):
 
 
 if __name__ == "__main__":
-    todo = [s for s in strats if (IDS is None or s["id"] in IDS) and s["id"] not in ("OvE4qQgh", "bOcHnaiQ", "7iXGREAx")]
+    skip = {x for x in os.environ.get("PINE2PY_TV_SKIP", "").split(",") if x}
+    todo = [s for s in strats if (IDS is None or s["id"] in IDS) and s["id"] not in skip]
     with mp.Pool(8) as p:
         res = dict(p.map(one, todo, chunksize=1))
     json.dump(res, open(OUTF, "w"))
